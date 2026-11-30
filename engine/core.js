@@ -17,6 +17,7 @@
   const STORAGE_AVATAR_RADIUS = 'agy_avatar_radius_v3';
   const STORAGE_QUOTA_SIDEBAR = 'agy_quota_sidebar_v1';
   const STORAGE_QUOTA_TITLEBAR = 'agy_quota_titlebar_v1';
+  const STORAGE_QUOTA_SYNC_SECONDS = 'agy_quota_sync_seconds_v1';
   const STORAGE_QUOTA_CACHE = 'agy_quota_cache_v1';
   const STORAGE_AUTO_ROTATE = 'agy_auto_rotate_v1';
   const STORAGE_AUTO_ROTATE_MIN = 'agy_auto_rotate_min_v1';
@@ -63,6 +64,7 @@
   const THEMES = sanitizePresets(/*__THEMES_PLACEHOLDER__*/{});
   const THEME_KEYS = Object.keys(THEMES);
   const DEFAULT_THEME_KEY = THEME_KEYS[0] || 'Default';
+  const QUOTA_SYNC_INTERVALS = [30, 60, 180, 300, 900, 1800];
   const CONFIG_FIELDS = {
     themeName: [STORAGE_THEME, DEFAULT_THEME_KEY],
     bubbleName: [STORAGE_BUBBLE, DEFAULT_THEME_KEY],
@@ -77,6 +79,7 @@
     avatarRadius: [STORAGE_AVATAR_RADIUS, 50, 0, 50],
     showQuotaSidebar: [STORAGE_QUOTA_SIDEBAR, true],
     showQuotaTitlebar: [STORAGE_QUOTA_TITLEBAR, true],
+    quotaSyncSeconds: [STORAGE_QUOTA_SYNC_SECONDS, 60],
     autoRotate: [STORAGE_AUTO_ROTATE, true],
     autoRotateMin: [STORAGE_AUTO_ROTATE_MIN, 5],
     compactSidebar: [STORAGE_COMPACT_SIDEBAR, true],
@@ -129,6 +132,7 @@
       return typeof value === 'boolean' ? value : undefined;
     }
     const n = legacy && typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+    if (key === 'quotaSyncSeconds') return QUOTA_SYNC_INTERVALS.includes(n) ? n : undefined;
     const inRange = key === 'autoRotateMin' ? [0, 2, 5, 10, 15, 30].includes(n) : n >= lower && n <= upper;
     return Number.isInteger(n) && inRange ? n : undefined;
   }
@@ -541,6 +545,8 @@
     if (!opts.skipSave) persistThemeConfig(patch, Boolean(opts.debounceSave));
     const aiCardToggle = document.getElementById('agy-ai-card-toggle');
     if (aiCardToggle) aiCardToggle.checked = st.showAiCard;
+    const quotaSyncSelect = document.getElementById('agy-quota-sync-select');
+    if (quotaSyncSelect) quotaSyncSelect.value = String(st.quotaSyncSeconds);
     const restorePreset = document.getElementById('agy-restore-preset-images');
     if (restorePreset) restorePreset.hidden = !selectedRemotePresets(st).length;
     const restoreSaved = document.getElementById('agy-restore-saved-images');
@@ -1654,6 +1660,12 @@
                 <input id="agy-quota-tb-toggle" type="checkbox" ${st.showQuotaTitlebar ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
                 Titlebar Quota
               </label>
+              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; white-space: nowrap;">
+                Quota Sync
+                <select id="agy-quota-sync-select" name="quotaSyncSeconds" style="color-scheme: dark; background: rgba(15, 23, 42, 0.85); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 7px; padding: 3px 6px; font-size: 12px; cursor: pointer;">
+                  ${QUOTA_SYNC_INTERVALS.map(seconds => `<option value="${seconds}" ${st.quotaSyncSeconds === seconds ? 'selected' : ''}>${seconds / 60}m</option>`).join('')}
+                </select>
+              </label>
               <label title="Ẩn Automations, Customizations & Custom theme ở sidebar để mở rộng danh sách Project" style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #d4d4d8; cursor: pointer;">
                 <input id="agy-compact-sb-toggle" type="checkbox" ${st.compactSidebar ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
                 Compact Sidebar
@@ -1926,6 +1938,10 @@
         applyTheme({ showQuotaTitlebar: e.target.checked });
       });
     }
+    const quotaSyncSelect = container.querySelector('#agy-quota-sync-select');
+    quotaSyncSelect.addEventListener('change', (e) => {
+      applyTheme({ quotaSyncSeconds: Number(e.target.value) });
+    });
     const compactSbToggle = container.querySelector('#agy-compact-sb-toggle');
     if (compactSbToggle) {
       compactSbToggle.addEventListener('change', (e) => {
@@ -2161,6 +2177,7 @@
       localStorage.removeItem(STORAGE_WP_ENABLED);
       localStorage.removeItem(STORAGE_QUOTA_SIDEBAR);
       localStorage.removeItem(STORAGE_QUOTA_TITLEBAR);
+      localStorage.removeItem(STORAGE_QUOTA_SYNC_SECONDS);
       localStorage.removeItem(STORAGE_AUTO_ROTATE);
       localStorage.removeItem(STORAGE_AUTO_ROTATE_MIN);
       localStorage.removeItem(STORAGE_COMPACT_SIDEBAR);
@@ -2179,6 +2196,7 @@
         avatarRadius: 50,
         showQuotaSidebar: true,
         showQuotaTitlebar: true,
+        quotaSyncSeconds: CONFIG_FIELDS.quotaSyncSeconds[1],
         autoRotate: true,
         autoRotateMin: 5,
         compactSidebar: true,
@@ -2574,10 +2592,13 @@
   }
 
   function saveQuotaCache(data) {
-    if (!validateQuotaCache(data)) return;
+    if (!validateQuotaCache(data)) return false;
     try {
       localStorage.setItem(STORAGE_QUOTA_CACHE, JSON.stringify(data));
-    } catch (e) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   function parseDurationMs(str) {
@@ -2753,12 +2774,13 @@
     }
   }
 
-  async function syncQuotaFromSettingsUI(openVisibleOnly = false) {
-    if (removed || window.__AGY_QUOTA_SYNCING__) return;
+  async function syncQuotaFromSettingsUI(openVisibleOnly = false, { background = false } = {}) {
+    if (removed || window.__AGY_QUOTA_SYNCING__ || (background && document.hasFocus())) return false;
     const signal = window.__AGY_SCROLL_AC__.signal;
     const settingsBtn = findSidebarSettingsButton();
-    if (!settingsBtn) return;
+    if (!settingsBtn) return background ? 'loading' : false;
 
+    let saved = false;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     window.__AGY_QUOTA_SYNCING__ = true;
     refreshQuotaWidgets();
@@ -2828,7 +2850,7 @@
       }
 
       if (captured) {
-        saveQuotaCache(captured);
+        saved = saveQuotaCache(captured);
       }
 
       if (!wasAlreadyOpen) {
@@ -2859,6 +2881,7 @@
         refreshQuotaWidgets();
       }
     }
+    return saved;
   }
 
   function getGeminiGroup(cache) {
@@ -3495,6 +3518,9 @@
   }
   window.__AGY_SCROLL_AC__ = new AbortController();
   window.addEventListener('load', () => scheduleTitleBarSync(), { signal: window.__AGY_SCROLL_AC__.signal });
+  window.addEventListener('storage', (event) => {
+    if (event.key === STORAGE_QUOTA_CACHE) refreshQuotaWidgets();
+  }, { signal: window.__AGY_SCROLL_AC__.signal });
   window.addEventListener('focus', () => {
     syncTitleBarOverlay();
     checkAutoRotateDue();

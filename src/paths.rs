@@ -227,8 +227,12 @@ pub(crate) struct VerifiedSession {
 }
 
 impl VerifiedSession {
+    pub(crate) fn origin(&self) -> Option<&str> {
+        self.origin.get().map(String::as_str)
+    }
+
     pub(crate) fn allows_origin(&self, origin: &str) -> bool {
-        self.origin.get().is_some_and(|expected| expected == origin)
+        self.origin() == Some(origin)
     }
 
     pub(crate) fn allows_url(&self, url: &str) -> bool {

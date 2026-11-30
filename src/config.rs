@@ -39,6 +39,7 @@ fn validate_fields(fields: &Map<String, Value>, legacy: bool) -> Result<()> {
             "avatarSize" => matches!(value.as_u64(), Some(22..=52)),
             "avatarRadius" => matches!(value.as_u64(), Some(0..=50)),
             "autoRotateMin" => matches!(value.as_u64(), Some(0 | 2 | 5 | 10 | 15 | 30)),
+            "quotaSyncSeconds" => matches!(value.as_u64(), Some(30 | 60 | 180 | 300 | 900 | 1800)),
             "customWp" | "userAvatar" | "agentAvatar" => value.as_str().is_some_and(|image| {
                 image.is_empty()
                     || (key != "customWp" && image == "none")
@@ -69,7 +70,12 @@ fn parse_map(raw: &str, legacy: bool) -> Result<Map<String, Value>> {
             };
             if matches!(
                 key.as_str(),
-                "dimming" | "glassBlur" | "avatarSize" | "avatarRadius" | "autoRotateMin"
+                "dimming"
+                    | "glassBlur"
+                    | "avatarSize"
+                    | "avatarRadius"
+                    | "autoRotateMin"
+                    | "quotaSyncSeconds"
             ) {
                 if let Ok(number) = text.parse::<u64>() {
                     *value = Value::from(number);
@@ -306,6 +312,24 @@ mod tests {
             Some(&json!(false))
         );
         assert!(parse_config_patch(r#"{"showAiCard":"false"}"#).is_err());
+    }
+
+    #[test]
+    fn quota_sync_config_accepts_only_supported_intervals() {
+        for seconds in [30, 60, 180, 300, 900, 1800] {
+            let raw = json!({ "quotaSyncSeconds": seconds }).to_string();
+            assert_eq!(
+                parse_config_patch(&raw).unwrap()["quotaSyncSeconds"],
+                seconds
+            );
+        }
+
+        for invalid in [json!(0), json!(31), json!(1801), json!(0.5), json!("30")] {
+            let raw = json!({ "quotaSyncSeconds": invalid }).to_string();
+            assert!(parse_config_patch(&raw).is_err());
+        }
+        let legacy = parse_map(r#"{"quotaSyncSeconds":"30"}"#, true).unwrap();
+        assert_eq!(legacy["quotaSyncSeconds"], 30);
     }
 
     #[test]

@@ -1,7 +1,10 @@
 use crate::builder::{
     build_payload, read_bounded_file, BuildOptions, DEFAULT_MAX_DIM, MAX_PAYLOAD_BYTES,
 };
-use crate::cdp::{connect_ws_checked, discover_session_pages, CdpTarget, REMOVE_THEME_EXPR};
+use crate::cdp::{
+    connect_ws_checked, discover_session_pages, refresh_quota_in_background, CdpTarget,
+    REMOVE_THEME_EXPR,
+};
 use crate::config::{append_log, load_config, parse_config_patch, save_config_merge};
 use crate::daemon_control::DaemonLease;
 use crate::paths::{read_verified_session, AppPaths, VerifiedSession};
@@ -19,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 const MAX_SESSIONS: usize = 64;
+const DEFAULT_QUOTA_SYNC_SECONDS: u64 = 60;
 const INSTALL_ENGINE: &str = "agySaveThemeConfig";
 
 #[derive(Debug, Clone)]
@@ -69,6 +73,15 @@ fn matching_top_context(
 fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
+}
+
+fn quota_sync_interval(config: &Map<String, Value>) -> Duration {
+    Duration::from_secs(
+        config
+            .get("quotaSyncSeconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_QUOTA_SYNC_SECONDS),
+    )
 }
 
 fn send(ws: &mut WsClient, next: &mut u64, method: &str, params: Value) -> Result<u64> {
@@ -462,6 +475,11 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
     let mut last_themes_stamp = file_stamp(&paths.themes_json);
     let mut last_engine_stamp = file_stamp(&paths.engine_js);
     let mut last_scan = Instant::now() - Duration::from_secs(10);
+    let mut last_config_stamp = file_stamp(&paths.config_json);
+    let mut quota_interval =
+        quota_sync_interval(&load_config(&paths.config_json).unwrap_or_default());
+    let mut last_quota_sync = None::<Instant>;
+    let mut quota_sync: Option<thread::JoinHandle<()>> = None;
 
     // Trim initial startup pages immediately so idle RAM starts minimal.
     trim_working_set();
@@ -529,6 +547,13 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
 
         if last_scan.elapsed() >= scan_interval {
             last_scan = Instant::now();
+            let config_stamp = file_stamp(&paths.config_json);
+            if config_stamp != last_config_stamp {
+                last_config_stamp = config_stamp;
+                if let Ok(config) = load_config(&paths.config_json) {
+                    quota_interval = quota_sync_interval(&config);
+                }
+            }
             match read_verified_session(&paths) {
                 Ok(Some(info)) => {
                     match discover_session_pages(&info, Duration::from_millis(2500)) {
@@ -546,6 +571,44 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                                 queue.lock().unwrap().close = true;
                                 false
                             });
+                            if quota_sync
+                                .as_ref()
+                                .is_some_and(thread::JoinHandle::is_finished)
+                            {
+                                if let Some(worker) = quota_sync.take() {
+                                    let _ = worker.join();
+                                }
+                            }
+                            if quota_sync.is_none()
+                                && !pages.is_empty()
+                                && last_quota_sync
+                                    .is_none_or(|last| last.elapsed() >= quota_interval)
+                            {
+                                last_quota_sync = Some(Instant::now());
+                                let session = Arc::clone(&info);
+                                let paths = Arc::clone(&paths);
+                                let echo = opts.echo_stdout;
+                                quota_sync = Some(thread::spawn(move || {
+                                    let result = refresh_quota_in_background(&session, || {
+                                        SHUTDOWN.load(Ordering::Relaxed)
+                                    });
+                                    if !SHUTDOWN.load(Ordering::Relaxed) {
+                                        let message = match result {
+                                            Ok(true) => {
+                                                "Gemini quota synced in the background.".into()
+                                            }
+                                            Ok(false) => {
+                                                "Background Gemini quota sync found no quota."
+                                                    .into()
+                                            }
+                                            Err(error) => format!(
+                                                "Background Gemini quota sync failed: {error}"
+                                            ),
+                                        };
+                                        append_log(&paths.log_file, &message, echo);
+                                    }
+                                }));
+                            }
                             for page in pages {
                                 spawn_session(
                                     page,
@@ -582,6 +645,9 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         opts.echo_stdout,
     );
     let closing = close_all_sessions(&sessions);
+    if let Some(worker) = quota_sync {
+        let _ = worker.join();
+    }
     let deadline = Instant::now() + Duration::from_secs(3);
     while closing.iter().any(|queue| Arc::strong_count(queue) > 1) {
         if Instant::now() >= deadline {

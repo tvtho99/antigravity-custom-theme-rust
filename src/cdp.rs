@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -245,35 +246,49 @@ fn evaluate_on(
     await_promise: bool,
     timeout: Duration,
 ) -> Result<Value> {
-    let payload = json!({
-        "id": 1,
-        "method": "Runtime.evaluate",
-        "params": {
+    let result = request_cdp(
+        ws,
+        1,
+        "Runtime.evaluate",
+        json!({
             "expression": expression,
             "returnByValue": return_by_value,
             "awaitPromise": await_promise,
-        }
-    });
+        }),
+        timeout,
+    );
+    ws.close();
+    let result = result?;
+    if result.get("exceptionDetails").is_some() {
+        return Err("CDP runtime exception".into());
+    }
+    Ok(result
+        .pointer("/result/value")
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+fn request_cdp(
+    ws: &mut WsClient,
+    id: u64,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value> {
+    let payload = json!({ "id": id, "method": method, "params": params });
     let deadline = Instant::now() + timeout;
     ws.send_text_until(&payload.to_string(), deadline)?;
     while Instant::now() < deadline {
         match ws.read_event_until(deadline)? {
             WsEvent::Text(txt) => {
-                if let Ok(msg) = serde_json::from_str::<Value>(&txt) {
-                    if msg.get("id").and_then(Value::as_u64) == Some(1) {
-                        ws.close();
-                        if let Some(err) = msg.get("error") {
-                            let code = err.get("code").and_then(Value::as_i64).unwrap_or_default();
-                            return Err(format!("CDP evaluation rejected (code {code})").into());
-                        }
-                        if msg.pointer("/result/exceptionDetails").is_some() {
-                            return Err("CDP runtime exception".into());
-                        }
-                        return Ok(msg
-                            .pointer("/result/result/value")
-                            .cloned()
-                            .unwrap_or(Value::Null));
+                let Ok(message) = serde_json::from_str::<Value>(&txt) else {
+                    continue;
+                };
+                if message["id"].as_u64() == Some(id) {
+                    if let Some(code) = message.pointer("/error/code").and_then(Value::as_i64) {
+                        return Err(format!("{method} rejected (code {code})").into());
                     }
+                    return Ok(message["result"].clone());
                 }
             }
             WsEvent::Ping(data) => {
@@ -284,8 +299,80 @@ fn evaluate_on(
         }
     }
 
-    ws.close();
-    Err("CDP evaluation timeout".into())
+    Err(format!("{method} timed out or disconnected").into())
+}
+
+fn quota_target_params(origin: &str) -> Value {
+    json!({ "url": format!("{origin}/"), "hidden": true, "background": true })
+}
+
+pub(crate) fn refresh_quota_in_background(
+    session: &VerifiedSession,
+    stop_requested: impl Fn() -> bool,
+) -> Result<bool> {
+    let origin = session
+        .origin()
+        .ok_or("Antigravity origin was not verified")?;
+    let timeout = Duration::from_secs(2);
+    let endpoint = format!("ws://127.0.0.1:{}{}", session.port, session.token);
+    let mut browser = connect_ws_checked(&endpoint, session.port, timeout, |stream| {
+        session.verify_peer(stream)
+    })?;
+    let created = request_cdp(
+        &mut browser,
+        1,
+        "Target.createTarget",
+        quota_target_params(origin),
+        timeout,
+    )?;
+    let target_id = created["targetId"]
+        .as_str()
+        .ok_or("Missing quota target ID")?;
+
+    let result = (|| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !stop_requested() {
+            let Ok(remaining) = time_remaining(deadline) else {
+                return Err("Quota renderer did not become ready".into());
+            };
+            let targets = fetch_targets_checked(session.port, remaining.min(timeout), |stream| {
+                session.verify_peer(stream)
+            })?;
+            if let Some(page) =
+                filter_session_pages(targets, session.port, |url| session.allows_url(url))
+                    .into_iter()
+                    .find(|page| page.id == target_id)
+            {
+                let result = evaluate_verified(
+                    session,
+                    &page,
+                    r#"(async () => {
+                        const sync = window.__ANTIGRAVITY_SYNC_QUOTA__;
+                        if (typeof sync !== 'function') return 'loading';
+                        return await sync(false, {background: true}) ?? false;
+                    })()"#,
+                    remaining.min(Duration::from_secs(6)),
+                )?;
+                if result != "loading" {
+                    return Ok(result == true);
+                }
+            }
+            thread::sleep(Duration::from_millis(300));
+        }
+        Ok(false)
+    })();
+
+    // CDP also closes a hidden target when its creating connection disconnects.
+    let closed = request_cdp(
+        &mut browser,
+        2,
+        "Target.closeTarget",
+        json!({ "targetId": target_id }),
+        timeout,
+    );
+    browser.close();
+    closed?;
+    result
 }
 
 pub(crate) fn discover_session_pages(
@@ -490,6 +577,14 @@ mod tests {
         ] {
             assert!(managed_origin_candidate(wrong).is_none());
         }
+    }
+
+    #[test]
+    fn quota_refresh_target_is_hidden_and_loads_the_app_root() {
+        let params = quota_target_params("https://127.0.0.1:4021");
+        assert_eq!(params["url"], "https://127.0.0.1:4021/");
+        assert_eq!(params["hidden"], true);
+        assert_eq!(params["background"], true);
     }
 
     #[test]

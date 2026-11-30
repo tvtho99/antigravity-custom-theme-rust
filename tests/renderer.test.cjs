@@ -154,6 +154,26 @@ test('valid quota entries remain available to the HUD', () => {
   assert.equal(ui.readQuotaCache().groups[0].fiveHour.pct, 90);
 });
 
+test('Studio persists the chosen quota sync interval and resets to one minute', () => {
+  const ui = renderer();
+  assert.equal(ui.getState().quotaSyncSeconds, 60);
+  ui.renderThemePanels(ui.panel);
+
+  const select = ui.panel.querySelector('#agy-quota-sync-select');
+  assert.ok(select);
+  for (const seconds of [30, 60, 180, 300, 900, 1800]) {
+    select.value = String(seconds);
+    select.fire('change');
+    assert.deepEqual(ui.requests.at(-1), { quotaSyncSeconds: seconds });
+    assert.equal(ui.getState().quotaSyncSeconds, seconds);
+  }
+  assert.throws(() => ui.applyTheme({ quotaSyncSeconds: 31 }), /quotaSyncSeconds/);
+
+  ui.panel.querySelector('#agy-reset-btn').fire('click');
+  assert.equal(ui.requests.at(-1).quotaSyncSeconds, 60);
+  assert.equal(ui.getState().quotaSyncSeconds, 60);
+});
+
 test('AI Card is transparent by default and reset restores transparency', () => {
   const ui = renderer({}, {}, { 'Theme A': { aiCardBg: '#123456' } });
   ui.applyTheme({}, { initial: true, skipSave: true });
