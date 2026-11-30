@@ -17,12 +17,11 @@ if errorlevel 1 (
 )
 
 rem Direct CLI pass-through if arguments were provided (e.g. agy-theme.bat install)
-if not "%~1"=="" (
-    "%CLI_EXE%" --root "%REPO_ROOT%" %*
-    set "EXIT_CODE=%ERRORLEVEL%"
-    popd >nul 2>&1
-    exit /b %EXIT_CODE%
-)
+if "%~1"=="" goto menu
+"%CLI_EXE%" --root "%REPO_ROOT%" %*
+set "EXIT_CODE=%ERRORLEVEL%"
+popd >nul 2>&1
+exit /b %EXIT_CODE%
 
 :menu
 cls
@@ -115,7 +114,7 @@ goto menu
 :do_rebuild_rust
 where cargo >nul 2>&1
 if errorlevel 1 (
-    echo [Loi] Khong tim thay Rust (cargo). Tai Rust tai: https://rustup.rs/
+    echo [Loi] Khong tim thay Rust ^(cargo^). Tai Rust tai: https://rustup.rs/
     pause
     goto menu
 )
@@ -126,11 +125,11 @@ if errorlevel 1 (
     goto menu
 )
 echo [Build] Dang bien dich ban Release (cargo build --release --locked)...
-cargo build --release --locked
+call cargo build --release --locked
 if errorlevel 1 (
     echo [Loi] Bien dich that bai!
 ) else (
-    echo [OK] Bien dich thanh cong!
+    echo [OK] Bien dich thanh cong! Chon [1] hoac [6] de bat lai daemon.
 )
 echo.
 pause
@@ -150,7 +149,7 @@ if errorlevel 1 (
     exit /b 1
 )
 echo [Setup] Dang bien dich lan dau (cargo build --release --locked)...
-cargo build --release --locked
+call cargo build --release --locked
 if errorlevel 1 (
     echo [Loi] cargo build --release --locked that bai.
     exit /b 1

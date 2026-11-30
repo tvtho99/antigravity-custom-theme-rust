@@ -200,8 +200,43 @@ try {
         throw 'Recorded task and manifest must survive loss of Scheduler access'
     }
 
+    # Verify agy-theme.bat CLI pass-through exit codes, parentheses in args, and menu [9] rebuild flow
+    $repoRoot = Resolve-Path (Join-Path $PSScriptRoot '..')
+    $builtCli = Join-Path $repoRoot 'target\release\agy-theme.exe'
+    if (Test-Path -LiteralPath $builtCli) {
+        $batFixture = Join-Path $root 'bat-fixture'
+        $batRelease = Join-Path $batFixture 'target\release'
+        $fakeBin = Join-Path $batFixture 'fake-bin'
+        $null = New-Item -ItemType Directory -Path $batRelease, $fakeBin -Force
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'agy-theme.bat') -Destination (Join-Path $batFixture 'agy-theme.bat')
+        Copy-Item -LiteralPath $builtCli -Destination (Join-Path $batRelease 'agy-theme.exe')
+        Copy-Item -LiteralPath $builtCli -Destination (Join-Path $batRelease 'agy-theme-daemon.exe')
+        "@echo off`r`nif ""%~1""==""build"" exit /b 0`r`nexit /b 1`r`n" |
+            Set-Content -LiteralPath (Join-Path $fakeBin 'cargo.cmd') -Encoding ASCII
+
+        $prevPath = $env:PATH
+        try {
+            $env:PATH = "$fakeBin;$prevPath"
+            $batPath = Join-Path $batFixture 'agy-theme.bat'
+
+            # 1) Non-zero CLI exit code and parentheses in arguments must be preserved
+            $null = & cmd.exe /d /s /c """$batPath"" unknown-cmd ""C:\Program Files (x86)\Antigravity"" >nul 2>&1"
+            if ($LASTEXITCODE -eq 0) {
+                throw "agy-theme.bat swallowed non-zero CLI exit code (got $LASTEXITCODE)"
+            }
+
+            # 2) Menu option [9] (Rebuild Rust) followed by [0] (Exit) must not crash cmd.exe parser
+            $menuOut = ("9`r`n`r`n0`r`n" | & cmd.exe /d /s /c """$batPath"" 2>&1") -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $menuOut -notmatch '\[OK\] Bien dich thanh cong!') {
+                throw "agy-theme.bat option [9] failed (exit=$LASTEXITCODE): $menuOut"
+            }
+        } finally {
+            $env:PATH = $prevPath
+        }
+    }
+
     'Windows installer manifest fixtures passed'
 } finally {
     Reset-Fixture
-    Remove-Item -LiteralPath $script:fakeDaemonRecord, $script:fixtureStartup, $root
+    Remove-Item -LiteralPath $script:fakeDaemonRecord, $script:fixtureStartup, $root -Recurse -Force -ErrorAction SilentlyContinue
 }
