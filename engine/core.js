@@ -35,7 +35,7 @@
     },
     'double_gold': {
       label: 'Amber Gold Double Border',
-      desc: 'Warm metallic double border with corner filigree'
+      desc: 'Warm metallic amber-gold double border'
     },
     'glass': {
       label: 'Translucent Crystal Glass',
@@ -690,7 +690,6 @@
     const inputStyleDef = INPUT_STYLES[st.inputStyle] || INPUT_STYLES.sync;
     const hasExplicitComposerTheme = Boolean(inputStyleDef.themeRef && Object.hasOwn(THEMES, inputStyleDef.themeRef));
     const composerTheme = hasExplicitComposerTheme ? THEMES[inputStyleDef.themeRef] : bubbleTheme;
-    const composerCornerUrl = toShortBlobUrl(composerTheme.cornerSvg || defaultCornerSvg);
     const composerStickerUrl = toShortBlobUrl(composerTheme.sticker || '');
 
     const bubbleStickerCss = stickerUrl ? (bubbleTheme.isOrnament ? `
@@ -734,7 +733,9 @@
     `;
 
     const showInputSticker = st.inputStyle !== 'minimal' && composerStickerUrl;
-    const inputStickerCss = showInputSticker ? (composerTheme.isOrnament ? `
+    const inputStickerCss = `
+      .surface-composer::after { display: none !important; }
+      ${showInputSticker ? (composerTheme.isOrnament ? `
       .surface-composer {
         margin-top: 16px !important;
         overflow: visible !important;
@@ -753,22 +754,7 @@
         z-index: 30;
         pointer-events: none;
       }
-      .surface-composer::after {
-        content: "";
-        position: absolute;
-        bottom: 3px;
-        left: 4px;
-        width: 16px;
-        height: 16px;
-        background-image: url("${composerCornerUrl}");
-        background-size: contain;
-        background-repeat: no-repeat;
-        transform: rotate(180deg);
-        z-index: 25;
-        pointer-events: none;
-        opacity: 0.78;
-      }
-    ` : `
+      ` : `
       .surface-composer {
         margin-top: 28px !important;
         overflow: visible !important;
@@ -787,10 +773,9 @@
         z-index: 30;
         pointer-events: none;
       }
-      .surface-composer::after { display: none !important; }
-    `) : `
-      .surface-composer::before,
-      .surface-composer::after { display: none !important; }
+      `) : `
+      .surface-composer::before { display: none !important; }
+      `}
     `;
 
     const inputCardBg =

@@ -285,3 +285,26 @@ test('light themes style selected and hovered chat session rows with readable li
     /:root body \.agy-shell \.agy-sidebar-row\.agy-sidebar-row\[data-selected="true"\]/
   );
 });
+
+test('composer omits bottom-left corner badge while keeping top sticker and user bubble corner', () => {
+  const stickerSvg = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" id="sticker"/>');
+  const cornerSvg = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" id="corner"/>');
+  const ui = renderer({}, {}, {
+    'Ornament Theme': {
+      isOrnament: true,
+      sticker: stickerSvg,
+      cornerSvg,
+      stickerW: 96,
+      stickerH: 30,
+      stickerTop: -15,
+      stickerRight: 14,
+    },
+  });
+  ui.applyTheme({}, { initial: true, skipSave: true });
+  const css = ui.style.textContent;
+
+  assert.match(css, /\.surface-composer::before\s*\{[^}]*background-image:\s*url\("/);
+  assert.match(css, /\.agy-user-bubble-frame::after\s*\{[^}]*background-image:\s*url\("/);
+  assert.doesNotMatch(css, /\.surface-composer::after\s*\{[^}]*background-image:/);
+  assert.match(css, /\.surface-composer::after\s*\{\s*display:\s*none\s*!important;\s*\}/);
+});
