@@ -345,6 +345,10 @@ const QUOTA_EXTRACT_STEP_EXPR: &str = r#"(() => {
             const node = stack.pop();
             visited += 1;
             if (!node) continue;
+            const tag = String(node.tagName || '').toUpperCase();
+            if (/^(?:SCRIPT|STYLE|SVG|NOSCRIPT|TEMPLATE)$/.test(tag) || node.hidden || (node.getAttribute && node.getAttribute('aria-hidden') === 'true')) {
+                continue;
+            }
             const children = node.children ? Array.from(node.children) : [];
             if (children.length === 0) {
                 const leaf = (node.textContent || '').trim();
@@ -463,10 +467,11 @@ const QUOTA_EXTRACT_STEP_EXPR: &str = r#"(() => {
         return { state: 'ok', quota: parsed };
     }
 
-    const onModelsPanel = /Models\s*&\s*Usage|(?:Weekly|Five Hour)\s+Limit\s+Remaining/i.test(modal.textContent || '');
+    const onModelsPanel = /(?:^|[?&])settingsScreen=Models(?:&|$)/i.test(window.location?.search || '')
+        || /Models\s*&\s*Usage|(?:Weekly|Five Hour)\s+Limit\s+Remaining/i.test(modal.innerText || '');
     if (!onModelsPanel) {
         const modelsTab = Array.from(modal.querySelectorAll('button, [role="tab"], a'))
-            .find((b) => /^Models$/i.test((b.textContent || b.innerText || '').trim()));
+            .find((b) => /^Models$/i.test((b.innerText || b.textContent || '').trim()));
         if (modelsTab && (!window.__AGY_BG_MODELS_CLICK_AT__ || now - window.__AGY_BG_MODELS_CLICK_AT__ > 1500)) {
             window.__AGY_BG_MODELS_CLICK_AT__ = now;
             modelsTab.click();
@@ -515,36 +520,17 @@ pub(crate) fn valid_quota_payload(data: &Value) -> bool {
         })
 }
 
-fn quota_target_params(origin: &str, browser_context_id: Option<&str>) -> Value {
-    let mut params = json!({
-        "url": format!("{origin}/{QUOTA_SYNC_HASH}"),
+fn quota_target_params(origin: &str) -> Value {
+    json!({
+        "url": format!("{origin}/?settingsOpen=true&settingsScreen=Models{QUOTA_SYNC_HASH}"),
         "hidden": true,
         "background": true,
-    });
-    if let Some(ctx_id) = browser_context_id.filter(|id| !id.is_empty()) {
-        params["browserContextId"] = Value::String(ctx_id.to_owned());
-    }
-    params
+    })
 }
 
 fn allows_origin_url(url: &str, origin: &str) -> bool {
     url.strip_prefix(origin)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-fn select_app_browser_context_id(target_infos: &Value, origin: &str) -> Option<String> {
-    target_infos["targetInfos"]
-        .as_array()?
-        .iter()
-        .find(|item| {
-            item["type"].as_str() == Some("page")
-                && item["url"].as_str().is_some_and(|url| {
-                    !url.ends_with(QUOTA_SYNC_HASH) && allows_origin_url(url, origin)
-                })
-        })
-        .and_then(|item| item["browserContextId"].as_str())
-        .filter(|id| !id.is_empty() && id.len() <= 128)
-        .map(str::to_owned)
 }
 
 fn sleep_until_or_stop(duration: Duration, stop_requested: &impl Fn() -> bool) -> bool {
@@ -606,39 +592,13 @@ fn refresh_quota_with_peer_check(
     let timeout = Duration::from_secs(2);
     let endpoint = format!("ws://127.0.0.1:{port}{token}");
     let mut browser = connect_ws_checked(&endpoint, port, timeout, &verify_peer)?;
-    let mut browser_req_id = 1u64;
-    let browser_context_id = request_cdp(
+    let created = request_cdp(
         &mut browser,
-        browser_req_id,
-        "Target.getTargets",
-        json!({}),
-        timeout,
-    )
-    .ok()
-    .and_then(|infos| select_app_browser_context_id(&infos, origin));
-    browser_req_id += 1;
-
-    let created = match request_cdp(
-        &mut browser,
-        browser_req_id,
+        1,
         "Target.createTarget",
-        quota_target_params(origin, browser_context_id.as_deref()),
+        quota_target_params(origin),
         timeout,
-    ) {
-        Ok(created) => created,
-        Err(_) if browser_context_id.is_some() => {
-            browser_req_id += 1;
-            request_cdp(
-                &mut browser,
-                browser_req_id,
-                "Target.createTarget",
-                quota_target_params(origin, None),
-                timeout,
-            )?
-        }
-        Err(err) => return Err(err),
-    };
-    browser_req_id += 1;
+    )?;
 
     let target_id = created["targetId"]
         .as_str()
@@ -682,7 +642,7 @@ fn refresh_quota_with_peer_check(
                 }
             }
             if let Some(ws) = page_ws.as_mut() {
-                let step_timeout = remaining.min(Duration::from_millis(800));
+                let step_timeout = remaining.min(Duration::from_millis(1500));
                 match evaluate_quota_step(ws, &mut eval_id, origin, step_timeout) {
                     Ok(step) => {
                         if step["state"].as_str() == Some("ok") {
@@ -711,7 +671,7 @@ fn refresh_quota_with_peer_check(
     }
     let closed = request_cdp(
         &mut browser,
-        browser_req_id,
+        2,
         "Target.closeTarget",
         json!({ "targetId": target_id }),
         timeout,
@@ -796,11 +756,11 @@ pub(crate) fn discover_session_pages(
         session.pin_managed_origin(origin.into())?;
         return Ok(candidates
             .into_iter()
-            .filter(|page| session.allows_url(&page.url))
+            .filter(|page| session.allows_url(&page.url) && !is_quota_sync_target(page, None))
             .collect());
     }
     Ok(filter_session_pages(targets, session.port, |url| {
-        session.allows_url(url)
+        session.allows_url(url) && !url.ends_with(QUOTA_SYNC_HASH)
     }))
 }
 
@@ -945,18 +905,14 @@ mod tests {
     }
 
     #[test]
-    fn quota_refresh_target_is_hidden_marked_and_forwards_browser_context() {
-        let default_params = quota_target_params("https://127.0.0.1:4021", None);
+    fn quota_refresh_target_is_hidden_marked_and_opens_models_settings() {
+        let params = quota_target_params("https://127.0.0.1:4021");
         assert_eq!(
-            default_params["url"],
-            "https://127.0.0.1:4021/#agy-quota-sync"
+            params["url"],
+            "https://127.0.0.1:4021/?settingsOpen=true&settingsScreen=Models#agy-quota-sync"
         );
-        assert_eq!(default_params["hidden"], true);
-        assert_eq!(default_params["background"], true);
-        assert!(default_params.get("browserContextId").is_none());
-
-        let scoped = quota_target_params("https://127.0.0.1:4021", Some("CTX-99"));
-        assert_eq!(scoped["browserContextId"], "CTX-99");
+        assert_eq!(params["hidden"], true);
+        assert_eq!(params["background"], true);
     }
 
     #[test]
@@ -1097,9 +1053,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let closed_target = Arc::new(Mutex::new(None::<String>));
-        let created_ctx = Arc::new(Mutex::new(None::<String>));
         let closed_clone = Arc::clone(&closed_target);
-        let created_clone = Arc::clone(&created_ctx);
 
         let server = thread::spawn(move || {
             let eval_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1109,7 +1063,6 @@ mod tests {
                     break;
                 };
                 let closed_clone = Arc::clone(&closed_clone);
-                let created_clone = Arc::clone(&created_clone);
                 let eval_calls = Arc::clone(&eval_calls);
                 handlers.push(thread::spawn(move || {
                     let mut peek = [0u8; 256];
@@ -1122,7 +1075,7 @@ mod tests {
                             "id": "QUOTA_TAB_1",
                             "type": "page",
                             "title": "Antigravity",
-                            "url": "https://127.0.0.1:50733/workbench",
+                            "url": "https://127.0.0.1:50733/?settingsOpen=true&settingsScreen=Models#agy-quota-sync",
                             "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/page/QUOTA_TAB_1")
                         }])
                         .to_string();
@@ -1138,29 +1091,10 @@ mod tests {
                             let req: Value = serde_json::from_str(&msg).unwrap();
                             let id = req["id"].as_u64().unwrap();
                             match req["method"].as_str().unwrap() {
-                                "Target.getTargets" => {
-                                    ws_write_text(
-                                        &mut stream,
-                                        &json!({
-                                            "id": id,
-                                            "result": {
-                                                "targetInfos": [{
-                                                    "targetId": "MAIN_WIN",
-                                                    "type": "page",
-                                                    "url": "https://127.0.0.1:50733/workbench",
-                                                    "browserContextId": "ELECTRON_CTX_1"
-                                                }]
-                                            }
-                                        })
-                                        .to_string(),
-                                    );
-                                }
                                 "Target.createTarget" => {
-                                    *created_clone.lock().unwrap() =
-                                        req["params"]["browserContextId"].as_str().map(str::to_owned);
                                     assert_eq!(
                                         req["params"]["url"],
-                                        "https://127.0.0.1:50733/#agy-quota-sync"
+                                        "https://127.0.0.1:50733/?settingsOpen=true&settingsScreen=Models#agy-quota-sync"
                                     );
                                     ws_write_text(
                                         &mut stream,
@@ -1191,8 +1125,8 @@ mod tests {
                             let reply = match call_num {
                                 // 1st call: transient CDP -32000 context destroyed during SPA boot
                                 1 => json!({ "id": id, "error": { "code": -32000, "message": "No context" } }),
-                                // 2nd call: modal opening
-                                2 => json!({ "id": id, "result": { "result": { "value": { "state": "opening_modal" } } } }),
+                                // 2nd call: modal loading
+                                2 => json!({ "id": id, "result": { "result": { "value": { "state": "waiting_quota" } } } }),
                                 // 3rd call: quota parsed!
                                 _ => json!({
                                     "id": id,
@@ -1245,10 +1179,6 @@ mod tests {
         );
         let quota = outcome.expect("expected synced quota JSON");
         assert_eq!(quota["groups"][0]["fiveHour"]["pct"], 79);
-        assert_eq!(
-            created_ctx.lock().unwrap().as_deref(),
-            Some("ELECTRON_CTX_1")
-        );
         assert_eq!(
             closed_target.lock().unwrap().as_deref(),
             Some("QUOTA_TAB_1")

@@ -458,17 +458,19 @@ test('standalone CDP quota step script executes cleanly across shell, modal, and
   let modalOpen = false;
   let modelsOpen = false;
   const saved = new Map();
-  const makeLeaf = (text) => ({ children: [], childNodes: [{ nodeType: 3, nodeValue: text }], textContent: text });
+  const makeLeaf = (text, tagName = 'DIV') => ({ tagName, hidden: false, getAttribute: () => null, children: [], childNodes: [{ nodeType: 3, nodeValue: text }], textContent: text });
+  const hugeSvgStyle = makeLeaf('x'.repeat(70000), 'SVG');
 
   const settingsBtn = { click: () => { modalOpen = true; } };
-  const modelsTab = { innerText: '', textContent: 'Models', click: () => { modelsOpen = true; } };
+  const modelsTab = { innerText: 'Models', textContent: 'Models', click: () => { modelsOpen = true; } };
   const modal = {
-    innerText: '',
-    get textContent() { return modelsOpen ? 'Models & Usage' : 'General'; },
+    get innerText() { return modelsOpen ? '' : 'General'; },
+    // Real Antigravity mounts hidden inactive tab text & SVGs (>65KB) inside modal.textContent even on General screen
+    get textContent() { return 'General Models & Usage ' + 'x'.repeat(70000); },
     get children() {
       return modelsOpen
-        ? [makeLeaf('Your plan: Google AI Ultra'), makeLeaf('Gemini Models'), makeLeaf('Five Hour Limit Remaining'), makeLeaf('63%'), makeLeaf('Resets in 1h 05m')]
-        : [makeLeaf('General')];
+        ? [hugeSvgStyle, makeLeaf('Your plan: Google AI Ultra'), makeLeaf('Gemini Models'), makeLeaf('Five Hour Limit Remaining'), makeLeaf('63%'), makeLeaf('Resets in 1h 05m')]
+        : [hugeSvgStyle, makeLeaf('General')];
     },
     childNodes: [],
     querySelectorAll: () => [modelsTab],
@@ -479,6 +481,7 @@ test('standalone CDP quota step script executes cleanly across shell, modal, and
   };
   const sandbox = {
     window: {},
+    location: { search: '?settingsOpen=true&settingsScreen=General' },
     localStorage: { setItem: (k, v) => saved.set(k, v) },
     document: {
       head: { appendChild() {} },

@@ -2909,6 +2909,10 @@
       const node = stack.pop();
       visited += 1;
       if (!node) continue;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (/^(?:SCRIPT|STYLE|SVG|NOSCRIPT|TEMPLATE)$/.test(tag) || node.hidden || (node.getAttribute && node.getAttribute('aria-hidden') === 'true')) {
+        continue;
+      }
       const children = node.children ? Array.from(node.children) : [];
       if (children.length === 0) {
         const leaf = (node.textContent || '').trim();
@@ -2961,8 +2965,8 @@
     if (!modal) return;
     const now = Date.now();
     if (now - (window.__AGY_QUOTA_LAST_PASSIVE__ || 0) < 1800) return;
-    const text = modal.innerText || modal.textContent || '';
-    if (!/Models\s*&\s*Usage/i.test(text)) return;
+    const text = modal.innerText || '';
+    if (!/Models\s*&\s*Usage/i.test(text) && !/(?:^|[?&])settingsScreen=Models(?:&|$)/i.test(window.location?.search || '')) return;
     const parsed = extractQuotaFromModal(modal);
     if (parsed) {
       window.__AGY_QUOTA_LAST_PASSIVE__ = now;
