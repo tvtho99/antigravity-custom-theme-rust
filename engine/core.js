@@ -884,19 +884,89 @@
       ` : ''}
     `;
 
+    const sidebarActiveBorder = mainTheme.borderColor || pillBorder;
     const sidebarEnhanceCss = isLight ? `
-      .agy-shell .bg-sidebar a,
-      .agy-shell .bg-sidebar span,
-      .agy-shell .bg-sidebar button {
+      .agy-shell .bg-sidebar:not(.surface-opaque) a,
+      .agy-shell .bg-sidebar:not(.surface-opaque) span,
+      .agy-shell .bg-sidebar:not(.surface-opaque) button,
+      .agy-shell .agy-sidebar-row a,
+      .agy-shell .agy-sidebar-row span,
+      .agy-shell .agy-sidebar-row button,
+      .agy-shell .agy-sidebar-row input {
         color: ${uiInk};
       }
-      .agy-shell .bg-sidebar .text-muted-foreground,
-      .agy-shell .bg-sidebar .text-secondary-foreground {
+      .agy-shell .bg-sidebar:not(.surface-opaque) .text-foreground,
+      .agy-shell .agy-sidebar-row .text-foreground {
+        color: ${uiInk} !important;
+      }
+      .agy-shell .bg-sidebar:not(.surface-opaque) .text-muted-foreground,
+      .agy-shell .bg-sidebar:not(.surface-opaque) .text-secondary-foreground,
+      .agy-shell .bg-sidebar:not(.surface-opaque) .text-muted-foreground span,
+      .agy-shell .agy-sidebar-row .text-muted-foreground,
+      .agy-shell .agy-sidebar-row .text-secondary-foreground,
+      .agy-shell .agy-sidebar-row .text-muted-foreground span {
         color: ${uiMutedInk} !important;
       }
+      :root body .agy-shell .agy-sidebar-row.agy-sidebar-row[data-selected="true"] {
+        background: ${pillHoverBg} !important;
+        background-color: ${pillHoverBg} !important;
+        --row-bg: ${pillHoverBg} !important;
+        color: ${uiInk} !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 0 0 1px ${sidebarActiveBorder}, 0 2px 8px rgba(15, 23, 42, 0.08) !important;
+      }
+      :root body .agy-shell .agy-sidebar-row.agy-sidebar-row:not([data-selected="true"]):hover {
+        background: ${pillBg} !important;
+        background-color: ${pillBg} !important;
+        --row-bg: ${pillBg} !important;
+      }
+      :root body .agy-shell .agy-sidebar-row.bg-sidebar-secondary\\/50 {
+        background: ${pillBg} !important;
+        background-color: ${pillBg} !important;
+        --row-bg: ${pillBg} !important;
+        box-shadow: inset 0 0 0 1px ${pillBorder} !important;
+      }
+      .agy-shell .agy-sidebar-row > a:hover {
+        background: transparent !important;
+      }
+      :root body .agy-shell .bg-sidebar:not(.surface-opaque) :not(.agy-sidebar-row).bg-sidebar-secondary,
+      :root body .agy-shell .bg-sidebar:not(.surface-opaque) [data-testid="subagent-node"].bg-secondary {
+        background: ${pillHoverBg} !important;
+        background-color: ${pillHoverBg} !important;
+        box-shadow: inset 0 0 0 1px ${sidebarActiveBorder} !important;
+      }
+      .agy-shell .bg-sidebar:not(.surface-opaque) :not(.agy-sidebar-row).hover\\:bg-sidebar-muted:hover {
+        background: ${sidebarHoverBg} !important;
+        background-color: ${sidebarHoverBg} !important;
+      }
+      :root body .agy-shell .agy-sidebar-raised {
+        background: ${btnBg} !important;
+        background-color: ${btnBg} !important;
+        color: ${uiInk} !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 0 0 1px ${sidebarActiveBorder}, 0 2px 8px rgba(15, 23, 42, 0.08) !important;
+      }
+      :root body .agy-shell :is(.agy-sidebar-row, [data-testid="conversation-row-history"]) .agy-row-actions::before,
+      :root body .agy-shell .agy-sidebar-row .agy-row-shortcut-badge::before {
+        background: var(--row-bg, ${pillBg}) !important;
+      }
+      :root body .agy-shell :is(.agy-sidebar-row, [data-testid="conversation-row-history"]) .agy-status-overflow {
+        background: ${pillHoverBg} !important;
+        box-shadow: 0 0 0 1px ${pillBorder} !important;
+      }
+      :root body .agy-shell [data-testid="conversation-row-history"][data-selected="true"] {
+        background: ${pillHoverBg} !important;
+        background-color: ${pillHoverBg} !important;
+        --row-bg: ${pillHoverBg} !important;
+        color: ${uiInk} !important;
+        box-shadow: inset 0 0 0 1px ${sidebarActiveBorder} !important;
+      }
+      :root body .agy-shell [data-testid="conversation-row-history"]:not([data-selected="true"]):hover {
+        background: ${pillBg} !important;
+        background-color: ${pillBg} !important;
+        --row-bg: ${pillBg} !important;
+      }
     ` : (mainTheme.sidebarEnhanceText ? `
-      .agy-shell .bg-sidebar .text-muted-foreground,
-      .agy-shell .bg-sidebar .text-secondary-foreground {
+      .agy-shell .bg-sidebar:not(.surface-opaque) .text-muted-foreground,
+      .agy-shell .bg-sidebar:not(.surface-opaque) .text-secondary-foreground {
         color: ${uiMutedInk} !important;
       }
     ` : '');
@@ -1166,8 +1236,8 @@
         pointer-events: none !important;
         transition: opacity 0.14s ease !important;
       }
-      .agy-shell .bg-sidebar [class*="group/headerbtn"]:hover,
-      .agy-shell .bg-sidebar a:hover {
+      .agy-shell .bg-sidebar:not(.surface-opaque) [class*="group/headerbtn"]:hover,
+      .agy-shell .bg-sidebar:not(.surface-opaque) a:hover {
         background: ${sidebarHoverBg} !important;
       }
       ${sidebarEnhanceCss}

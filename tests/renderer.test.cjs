@@ -245,3 +245,43 @@ test('legacy saved images require consent and persist only raster data', async (
   assert.equal(ui.getState().agentAvatar, ui.imageData);
   assert.equal(ui.panel.querySelector('#agy-restore-saved-images').hidden, true);
 });
+
+test('light themes style selected and hovered chat session rows with readable light surfaces and dark ink', () => {
+  const themes = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'themes', 'themes.json'), 'utf8'));
+  themes['Minimal Light'] = { isLight: true };
+  const ui = renderer({}, {}, themes);
+
+  for (const [lightName, expectedSelectedBg, expectedHoverBg] of [
+    ['Your Name Suga Shrine', 'rgba(255, 241, 242, 0.96)', 'rgba(255, 255, 255, 0.86)'],
+    ['Kyoto Matcha Light', 'rgba(255, 255, 255, 0.96)', 'rgba(255, 255, 255, 0.82)'],
+    ['Minimal Light', 'rgba(255, 255, 255, 0.94)', 'rgba(255, 255, 255, 0.78)'],
+  ]) {
+    ui.applyTheme({ themeName: lightName });
+    const css = ui.style.textContent;
+
+    const selectedBlock = css.match(
+      /:root body \.agy-shell \.agy-sidebar-row\.agy-sidebar-row\[data-selected="true"\]\s*\{([^}]+)\}/
+    );
+    assert.ok(selectedBlock, `missing high-specificity selected sidebar row rule for ${lightName}`);
+    assert.match(selectedBlock[1], new RegExp(`background-color:\\s*${expectedSelectedBg.replace(/[().,]/g, '\\$&')}\\s*!important`));
+    assert.match(selectedBlock[1], new RegExp(`--row-bg:\\s*${expectedSelectedBg.replace(/[().,]/g, '\\$&')}\\s*!important`));
+    assert.match(selectedBlock[1], /color:\s*#0f172a\s*!important/);
+
+    const hoverBlock = css.match(
+      /:root body \.agy-shell \.agy-sidebar-row\.agy-sidebar-row:not\(\[data-selected="true"\]\):hover\s*\{([^}]+)\}/
+    );
+    assert.ok(hoverBlock, `missing hovered sidebar row rule for ${lightName}`);
+    assert.match(hoverBlock[1], new RegExp(`background-color:\\s*${expectedHoverBg.replace(/[().,]/g, '\\$&')}\\s*!important`));
+    assert.match(hoverBlock[1], new RegExp(`--row-bg:\\s*${expectedHoverBg.replace(/[().,]/g, '\\$&')}\\s*!important`));
+
+    assert.match(css, /\.agy-shell \.bg-sidebar:not\(\.surface-opaque\) span/);
+    assert.doesNotMatch(css, /\.agy-shell \.bg-sidebar span\b/);
+    assert.match(css, /\.agy-row-actions::before/);
+  }
+
+  ui.applyTheme({ themeName: 'Itachi Blood Moon' });
+  assert.doesNotMatch(
+    ui.style.textContent,
+    /:root body \.agy-shell \.agy-sidebar-row\.agy-sidebar-row\[data-selected="true"\]/
+  );
+});
