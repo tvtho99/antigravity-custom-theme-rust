@@ -4,10 +4,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde_json::{Map, Value};
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -24,6 +24,8 @@ pub const DEFAULT_MAX_DIM: u32 = 2560;
 pub const PLACEHOLDER: &str = "/*__THEMES_PLACEHOLDER__*/{}";
 const WEBP_PASSTHROUGH_MAX_BYTES: usize = 1_200_000;
 const JPEG_QUALITY: u8 = 88;
+const MAX_IMAGE_URI_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_PAYLOAD_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct BuildOptions {
@@ -68,22 +70,73 @@ pub fn percent_encode_svg(svg: &str) -> String {
     out
 }
 
-fn encode_raster(img_path: &Path, max_dim: u32) -> Result<String> {
-    let raw_bytes = fs::read(img_path)?;
-    let ext = img_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+pub(crate) fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_file() || metadata.len() > max_bytes as u64 {
+        return Err("Expected a regular file within the size limit".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err("File exceeds the size limit".into());
+    }
+    Ok(bytes)
+}
 
-    let reader = ImageReader::new(Cursor::new(&raw_bytes)).with_guessed_format()?;
-    let mut decoder = reader.into_decoder()?;
+fn inspect_raster(bytes: &[u8]) -> Result<(ImageFormat, impl ImageDecoder + '_)> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    let format = reader.format().ok_or("Unknown image format")?;
+    if !matches!(
+        format,
+        ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::WebP
+            | ImageFormat::Gif
+            | ImageFormat::Bmp
+    ) {
+        return Err("Unsupported raster image format".into());
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(320 * 1024 * 1024);
+    reader.limits(limits);
+    let decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 40_000_000 {
+        return Err("Image exceeds the 40-megapixel limit".into());
+    }
+    Ok((format, decoder))
+}
+
+pub(crate) fn validate_raster_data_uri(uri: &str) -> Result<()> {
+    if uri.len() > MAX_IMAGE_URI_BYTES {
+        return Err("Embedded image exceeds 8 MiB".into());
+    }
+    let (header, data) = uri.split_once(',').ok_or("Invalid image data URI")?;
+    let mime = header
+        .strip_prefix("data:")
+        .and_then(|mime| mime.strip_suffix(";base64"))
+        .ok_or("Invalid image data URI")?;
+    let bytes = BASE64.decode(data)?;
+    let (format, _) = inspect_raster(&bytes)?;
+    if mime != format.to_mime_type() && !(format == ImageFormat::Bmp && mime == "image/x-ms-bmp") {
+        return Err("Embedded image type does not match its contents".into());
+    }
+    Ok(())
+}
+
+fn encode_raster(img_path: &Path, max_dim: u32) -> Result<String> {
+    let raw_bytes = read_bounded_file(img_path, 32 * 1024 * 1024)?;
+    let (format, mut decoder) = inspect_raster(&raw_bytes)?;
     let orientation = decoder.orientation().ok();
     let (raw_w, raw_h) = decoder.dimensions();
     let longest_raw = raw_w.max(raw_h);
 
     // Preserve already-compressed WebP files untouched when within dimension & byte budget.
-    if ext == "webp"
+    if format == ImageFormat::WebP
         && (max_dim == 0 || longest_raw <= max_dim)
         && raw_bytes.len() <= WEBP_PASSTHROUGH_MAX_BYTES
     {
@@ -138,13 +191,7 @@ fn encode_raster(img_path: &Path, max_dim: u32) -> Result<String> {
 
         // If the original file wasn't resized and was already smaller (e.g. an optimized JPEG/WebP), keep it.
         if (max_dim == 0 || longest <= max_dim) && raw_bytes.len() < jpeg_buf.len() {
-            let mime = match ext.as_str() {
-                "webp" => "image/webp",
-                "jpg" | "jpeg" => "image/jpeg",
-                "png" => "image/png",
-                "gif" => "image/gif",
-                _ => "image/jpeg",
-            };
+            let mime = format.to_mime_type();
             return Ok(format!("data:{mime};base64,{}", BASE64.encode(&raw_bytes)));
         }
 
@@ -156,46 +203,61 @@ fn encode_raster(img_path: &Path, max_dim: u32) -> Result<String> {
 }
 
 fn resolve_asset_value(value: &Value, themes_dir: &Path, max_dim: u32) -> Result<Value> {
-    let Some(s) = value.as_str() else {
-        return Ok(value.clone());
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with("data:")
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-    {
-        return Ok(Value::String(trimmed.to_string()));
+    let trimmed = value.as_str().ok_or("Theme asset must be a string")?.trim();
+    if trimmed.is_empty() {
+        return Ok(Value::String(String::new()));
+    }
+    if trimmed.starts_with("data:") {
+        if let Some(encoded) = trimmed.strip_prefix("data:image/svg+xml;base64,") {
+            if encoded.len() > 1_400_000 {
+                return Err("Embedded SVG image exceeds the size limit".into());
+            }
+            let svg = String::from_utf8(BASE64.decode(encoded)?)?;
+            if !svg.contains("<svg") {
+                return Err("Invalid embedded SVG image".into());
+            }
+            return Ok(Value::String(percent_encode_svg(&svg)));
+        } else if let Some(encoded) = trimmed.strip_prefix("data:image/svg+xml,") {
+            if !(encoded.starts_with("%3C") || encoded.starts_with("%3c"))
+                || trimmed.len() > MAX_IMAGE_URI_BYTES
+            {
+                return Err("Invalid embedded SVG image".into());
+            }
+        } else {
+            validate_raster_data_uri(trimmed)?;
+        }
+        return Ok(Value::String(trimmed.to_owned()));
+    }
+    if trimmed.starts_with("https://") {
+        if trimmed.len() > 4096
+            || trimmed.chars().any(|ch| {
+                ch.is_whitespace() || ch.is_control() || matches!(ch, '"' | '\'' | '<' | '>' | '\\')
+            })
+        {
+            return Err("Invalid HTTPS theme asset URL".into());
+        }
+        return Ok(Value::String(trimmed.to_owned()));
+    }
+    if trimmed.contains("://") {
+        return Err("Theme asset URLs must use HTTPS".into());
     }
 
-    let raw_path = Path::new(trimmed);
-    let asset_path = if raw_path.is_absolute() {
-        raw_path.to_path_buf()
-    } else {
-        themes_dir.join(raw_path)
-    };
-    if !asset_path.is_file() {
-        return Err(format!(
-            "Theme asset not found: {} (resolved: {})",
-            trimmed,
-            asset_path.display()
-        )
-        .into());
+    let trusted_dir = fs::canonicalize(themes_dir)?;
+    let asset_path = fs::canonicalize(trusted_dir.join(trimmed))?;
+    if !asset_path.starts_with(&trusted_dir) || !asset_path.is_file() {
+        return Err("Theme asset must be a file inside the selected theme directory".into());
     }
-
-    let ext = asset_path
+    let is_svg = asset_path
         .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let encoded = if ext == "svg" {
-        let svg_text = fs::read_to_string(&asset_path)?;
-        percent_encode_svg(&svg_text)
-    } else {
-        encode_raster(&asset_path, max_dim)?
-    };
-    Ok(Value::String(encoded))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    if is_svg {
+        let svg = String::from_utf8(read_bounded_file(&asset_path, 1024 * 1024)?)?;
+        if !svg.contains("<svg") {
+            return Err("SVG asset is missing its root element".into());
+        }
+        return Ok(Value::String(percent_encode_svg(&svg)));
+    }
+    Ok(Value::String(encode_raster(&asset_path, max_dim)?))
 }
 
 pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
@@ -208,16 +270,21 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
         return Err(format!("core.js not found: {}", opts.engine_path.display()).into());
     }
 
-    let themes_text = fs::read_to_string(&opts.themes_path)?;
+    let themes_text = String::from_utf8(read_bounded_file(&opts.themes_path, 32 * 1024 * 1024)?)?;
     let parsed: Value = serde_json::from_str(&themes_text)?;
     let themes_map = parsed
         .as_object()
         .filter(|m| !m.is_empty())
         .ok_or("themes.json must be a non-empty JSON object keyed by theme name.")?;
 
-    let themes_dir = opts.themes_path.parent().unwrap_or_else(|| Path::new("."));
+    let themes_dir = opts
+        .themes_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let mut resolved_themes = Map::with_capacity(themes_map.len());
     let mut theme_names = Vec::with_capacity(themes_map.len());
+    let mut embedded_bytes = 0usize;
 
     for (name, cfg_val) in themes_map {
         let cfg_obj = cfg_val
@@ -236,6 +303,10 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
                     opts.max_dim
                 };
                 let resolved = resolve_asset_value(val, themes_dir, target_dim)?;
+                embedded_bytes += resolved.as_str().map_or(0, str::len);
+                if embedded_bytes > MAX_PAYLOAD_BYTES {
+                    return Err("Embedded theme assets exceed the payload size limit".into());
+                }
                 copied.insert(key.to_string(), resolved);
             }
         }
@@ -243,7 +314,7 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
         resolved_themes.insert(name.clone(), Value::Object(copied));
     }
 
-    let engine_src = fs::read_to_string(&opts.engine_path)?;
+    let engine_src = String::from_utf8(read_bounded_file(&opts.engine_path, 1024 * 1024)?)?;
     let matches = engine_src.matches(PLACEHOLDER).count();
     if matches != 1 {
         return Err(format!(
@@ -256,6 +327,9 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
     let themes_json = serde_json::to_string(&Value::Object(resolved_themes))?;
     let compiled = engine_src.replacen(PLACEHOLDER, &themes_json, 1);
     let size_bytes = compiled.len();
+    if size_bytes > MAX_PAYLOAD_BYTES {
+        return Err("Compiled theme payload exceeds 24 MiB".into());
+    }
 
     atomic_write(&opts.out_path, compiled.as_bytes())?;
 
@@ -268,7 +342,7 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
 }
 
 pub fn list_themes(themes_path: &Path) -> Result<Vec<ThemeSummary>> {
-    let text = fs::read_to_string(themes_path)?;
+    let text = String::from_utf8(read_bounded_file(themes_path, 32 * 1024 * 1024)?)?;
     let parsed: Value = serde_json::from_str(&text)?;
     let map = parsed
         .as_object()
@@ -304,4 +378,33 @@ pub fn list_themes(themes_path: &Path) -> Result<Vec<ThemeSummary>> {
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn normalizes_base64_svg_for_existing_preset_assets() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+        let embedded = format!("data:image/svg+xml;base64,{}", BASE64.encode(svg));
+        let encoded =
+            resolve_asset_value(&json!(embedded), Path::new("."), DEFAULT_MAX_DIM).unwrap();
+        assert_eq!(encoded, json!(percent_encode_svg(svg)));
+    }
+
+    #[test]
+    fn asset_path_stays_in_selected_theme_directory() {
+        let directory = std::env::temp_dir().join(format!("agy-asset-root-{}", std::process::id()));
+        let selected = directory.join("themes");
+        fs::create_dir_all(&selected).unwrap();
+        let asset = directory.join("outside.svg");
+        fs::write(&asset, r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#).unwrap();
+        let result = resolve_asset_value(&json!("../outside.svg"), &selected, DEFAULT_MAX_DIM);
+        fs::remove_file(asset).unwrap();
+        fs::remove_dir(selected).unwrap();
+        fs::remove_dir(directory).unwrap();
+        assert!(result.is_err());
+    }
 }

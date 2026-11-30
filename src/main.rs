@@ -1,8 +1,10 @@
 use agy_theme::builder::{build_payload, list_themes, BuildOptions, DEFAULT_MAX_DIM};
-use agy_theme::cdp::verify_live;
+use agy_theme::cdp::verify_live_at;
 use agy_theme::daemon::{run as run_daemon, DaemonOptions};
-use agy_theme::installer::{install, print_status, start_daemon, stop_daemon, uninstall};
-use agy_theme::paths::AppPaths;
+use agy_theme::installer::{
+    install, print_status, start_daemon, stop_daemon, uninstall_with_options,
+};
+use agy_theme::paths::{configure_session, AppPaths};
 use agy_theme::sys::process_memory_stats;
 use std::env;
 use std::path::PathBuf;
@@ -24,9 +26,13 @@ COMMANDS:
                 [--watch-themes]
   stop        Stop running background daemon
   status      Show daemon PID, live RAM usage, payload status, and CDP port
-  install     Build payload, patch Antigravity shortcuts, register auto-start, and start daemon
+  install     Build payload, register daemon auto-start, and start daemon
                 [--no-startup] [--watch-themes]
   uninstall   Remove auto-start, stop daemon, and restore Antigravity default UI
+                [--no-startup] Keep existing auto-start registrations
+  configure-session  Save the selected isolated CDP profile for future daemon starts
+  configure-launcher --app <Antigravity.exe> [--test-user <local-user>] (Windows)
+  launch      Open Antigravity and apply themes in a dedicated profile (Windows)
   verify      Live CDP inspection (themeActive, zero live blur, pills, browser hole)
   themes      List all configured presets in themes/themes.json
 
@@ -92,8 +98,12 @@ fn run_cli() -> Result<ExitCode, String> {
             let mut idx = 0;
             while idx < rest.len() {
                 match rest[idx].as_str() {
-                    "--themes" => opts.themes_path = PathBuf::from(take_value(rest, &mut idx, "--themes")?),
-                    "--engine" => opts.engine_path = PathBuf::from(take_value(rest, &mut idx, "--engine")?),
+                    "--themes" => {
+                        opts.themes_path = PathBuf::from(take_value(rest, &mut idx, "--themes")?)
+                    }
+                    "--engine" => {
+                        opts.engine_path = PathBuf::from(take_value(rest, &mut idx, "--engine")?)
+                    }
                     "--out" => opts.out_path = PathBuf::from(take_value(rest, &mut idx, "--out")?),
                     "--max-dim" => {
                         let v = take_value(rest, &mut idx, "--max-dim")?;
@@ -147,23 +157,79 @@ fn run_cli() -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "install" => {
-            let no_startup = rest.iter().any(|a| a == "--no-startup" || a == "-NoStartup");
+            let no_startup = rest
+                .iter()
+                .any(|a| a == "--no-startup" || a == "-NoStartup");
             let watch_themes = rest.iter().any(|a| a == "--watch-themes");
             install(&paths, no_startup, watch_themes).map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
         "uninstall" => {
-            uninstall(&paths).map_err(|e| e.to_string())?;
+            let no_startup = rest
+                .iter()
+                .any(|a| a == "--no-startup" || a == "-NoStartup");
+            uninstall_with_options(&paths, no_startup).map_err(|e| e.to_string())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        #[cfg(windows)]
+        "configure-launcher" => {
+            let mut username = None;
+            let mut executable = None;
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--test-user" if username.is_none() => {
+                        username = Some(take_value(rest, &mut idx, "--test-user")?)
+                    }
+                    "--app" if executable.is_none() => {
+                        executable = Some(PathBuf::from(take_value(rest, &mut idx, "--app")?))
+                    }
+                    option => {
+                        return Err(format!("Unexpected configure-launcher option: {option}"))
+                    }
+                }
+                idx += 1;
+            }
+            let executable =
+                executable.ok_or("Specify --app with an absolute path to Antigravity.exe")?;
+            match username {
+                Some(username) => {
+                    agy_theme::launcher::configure_launcher(&paths, &username, &executable)
+                }
+                None => {
+                    agy_theme::launcher::configure_current_account_launcher(&paths, &executable)
+                }
+            }
+            .map_err(|error| error.to_string())?;
+            println!("[configure-launcher] Saved the Antigravity executable and launch account.");
+            Ok(ExitCode::SUCCESS)
+        }
+        #[cfg(windows)]
+        "launch" => {
+            if !rest.is_empty() {
+                return Err("launch takes no options other than --root".into());
+            }
+            agy_theme::launcher::launch(&paths).map_err(|error| error.to_string())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "configure-session" => {
+            if !rest.is_empty() {
+                return Err("configure-session takes no arguments other than --root".into());
+            }
+            configure_session(&paths).map_err(|e| e.to_string())?;
+            println!("[configure-session] Saved the isolated CDP profile.");
             Ok(ExitCode::SUCCESS)
         }
         "verify" => {
-            let outcome = verify_live().map_err(|e| e.to_string())?;
+            let outcome = verify_live_at(&paths).map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&outcome.results).unwrap_or_default()
             );
             if outcome.themed_count == 0 {
-                eprintln!("[verify] FAIL: #antigravity-custom-theme-active not active on any page.");
+                eprintln!(
+                    "[verify] FAIL: #antigravity-custom-theme-active not active on any page."
+                );
                 return Ok(ExitCode::FAILURE);
             }
             if outcome.has_live_blur {
@@ -181,13 +247,27 @@ fn run_cli() -> Result<ExitCode, String> {
             println!("Configured themes ({}):", list.len());
             for (idx, t) in list.iter().enumerate() {
                 let mode = if t.is_light { "Light" } else { "Dark " };
-                let kind = if t.has_wallpaper { "Wallpaper" } else { "Pure-CSS " };
+                let kind = if t.has_wallpaper {
+                    "Wallpaper"
+                } else {
+                    "Pure-CSS "
+                };
                 let def = if idx == 0 { " [default]" } else { "" };
-                println!("  {}. {:<22} [{} | {}]{} — {}", idx + 1, t.name, mode, kind, def, t.concept);
+                println!(
+                    "  {}. {:<22} [{} | {}]{} — {}",
+                    idx + 1,
+                    t.name,
+                    mode,
+                    kind,
+                    def,
+                    t.concept
+                );
             }
             Ok(ExitCode::SUCCESS)
         }
-        other => Err(format!("Unknown command '{other}'. Run `agy-theme --help` for usage.")),
+        other => Err(format!(
+            "Unknown command '{other}'. Run `agy-theme --help` for usage."
+        )),
     }
 }
 

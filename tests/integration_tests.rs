@@ -1,7 +1,7 @@
-use agy_theme::builder::{build_payload, list_themes, percent_encode_svg, BuildOptions, DEFAULT_MAX_DIM};
-use agy_theme::cdp::{
-    evaluate_once, fetch_targets, filter_antigravity_pages, CdpTarget,
+use agy_theme::builder::{
+    build_payload, list_themes, percent_encode_svg, BuildOptions, DEFAULT_MAX_DIM,
 };
+use agy_theme::cdp::{evaluate_once, fetch_targets, filter_session_pages, CdpTarget};
 use agy_theme::config::{read_config, save_config_merge};
 use agy_theme::ws::compute_accept_key;
 use serde_json::{json, Map, Value};
@@ -14,6 +14,66 @@ use std::time::Duration;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+#[cfg(windows)]
+#[test]
+fn test_launcher_configures_current_account_without_test_user() {
+    let root = std::env::temp_dir().join(format!("agy-launcher-current-{}", std::process::id()));
+    fs::create_dir_all(root.join("resources/bin")).unwrap();
+    let executable = root.join("Antigravity.exe");
+    for path in [
+        executable.clone(),
+        root.join("resources/app.asar"),
+        root.join("resources/bin/language_server.exe"),
+    ] {
+        fs::write(path, b"metadata fixture").unwrap();
+    }
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_agy-theme"))
+        .arg("--root")
+        .arg(&root)
+        .args(["configure-launcher", "--app"])
+        .arg(&executable)
+        .output()
+        .unwrap();
+    let manifest = fs::read(root.join("agy-launcher.json"));
+    fs::remove_dir_all(&root).unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let manifest: Value = serde_json::from_slice(&manifest.unwrap()).unwrap();
+    assert!(manifest["owner_sid"].as_str().unwrap().starts_with("S-1-"));
+    assert!(manifest["test_sid"].is_null());
+    assert!(manifest["user"].is_null());
+}
+
+#[cfg(windows)]
+#[test]
+fn test_session_uninstall_preserves_startup_manifest() {
+    let root = std::env::temp_dir().join(format!("agy-session-uninstall-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let manifest = root.join("agy-installation.json");
+    fs::write(&manifest, b"unreadable startup manifest").unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_agy-theme"))
+        .arg("--root")
+        .arg(&root)
+        .args(["uninstall", "--no-startup"])
+        .env_remove("AGY_PORT_FILE")
+        .env_remove("AGY_CDP_EXECUTABLE")
+        .env_remove("AGY_CDP_APP_ORIGIN")
+        .output()
+        .unwrap();
+    let persisted = fs::read(&manifest);
+    fs::remove_dir_all(&root).unwrap();
+
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(persisted.unwrap(), b"unreadable startup manifest");
 }
 
 fn mock_ws_accept(stream: &mut TcpStream) {
@@ -104,18 +164,15 @@ fn test_rfc6455_accept_key_vector() {
 #[test]
 fn test_svg_percent_encoding_matches_browser_data_uri() {
     let encoded = percent_encode_svg("<svg viewBox=\"0 0 10 10\"></svg>");
-    assert!(encoded.starts_with(
-        "data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2010%2010%22%3E%3C/svg%3E"
-    ));
+    assert!(encoded
+        .starts_with("data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2010%2010%22%3E%3C/svg%3E"));
 }
 
 #[test]
 fn test_build_payload_preserves_order_and_inlines_assets() {
     let root = repo_root();
-    let out_path = std::env::temp_dir().join(format!(
-        "agy_theme_test_payload_{}.js",
-        std::process::id()
-    ));
+    let out_path =
+        std::env::temp_dir().join(format!("agy_theme_test_payload_{}.js", std::process::id()));
     let _ = fs::remove_file(&out_path);
 
     let report = build_payload(&BuildOptions {
@@ -126,7 +183,10 @@ fn test_build_payload_preserves_order_and_inlines_assets() {
     })
     .expect("build_payload should succeed");
 
-    assert_eq!(report.theme_names.first().map(String::as_str), Some("Itachi Blood Moon"));
+    assert_eq!(
+        report.theme_names.first().map(String::as_str),
+        Some("Itachi Blood Moon")
+    );
     assert!(report.theme_names.len() >= 8);
 
     let compiled = fs::read_to_string(&out_path).expect("compiled payload readable");
@@ -144,15 +204,15 @@ fn test_list_themes_reports_all_presets() {
         .expect("list_themes should succeed");
     assert_eq!(themes[0].name, "Itachi Blood Moon");
     assert!(themes[0].has_wallpaper);
-    assert!(themes.iter().any(|t| t.name == "Kyoto Matcha Light" && t.is_light));
+    assert!(themes
+        .iter()
+        .any(|t| t.name == "Kyoto Matcha Light" && t.is_light));
 }
 
 #[test]
 fn test_config_atomic_merge_roundtrip() {
-    let cfg_path = std::env::temp_dir().join(format!(
-        "agy_theme_test_cfg_{}.json",
-        std::process::id()
-    ));
+    let cfg_path =
+        std::env::temp_dir().join(format!("agy_theme_test_cfg_{}.json", std::process::id()));
     let _ = fs::remove_file(&cfg_path);
 
     let mut first = Map::new();
@@ -211,7 +271,12 @@ fn test_filter_antigravity_pages() {
             web_socket_debugger_url: "ws://127.0.0.1:9222/devtools/page/5".into(),
         },
     ];
-    let filtered = filter_antigravity_pages(targets);
+    let filtered = filter_session_pages(targets, 9222, |url| {
+        matches!(
+            url,
+            "http://127.0.0.1:12345/workbench" | "https://127.0.0.1:61534/c/abc"
+        )
+    });
     assert_eq!(filtered.len(), 2);
     assert_eq!(filtered[0].id, "1");
     assert_eq!(filtered[1].id, "5");
@@ -270,12 +335,14 @@ fn test_mock_cdp_http_and_websocket_evaluate() {
     });
 
     let targets = fetch_targets(http_port, Duration::from_secs(2)).expect("fetch_targets");
-    let pages = filter_antigravity_pages(targets);
+    let pages = filter_session_pages(targets, ws_port, |url| {
+        url == "http://127.0.0.1:9999/launchpad"
+    });
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].web_socket_debugger_url, ws_url);
 
-    let val = evaluate_once(&ws_url, "1+1", true, true, Duration::from_secs(2))
-        .expect("evaluate_once");
+    let val =
+        evaluate_once(&ws_url, "1+1", true, true, Duration::from_secs(2)).expect("evaluate_once");
     assert_eq!(val["themeActive"], json!(true));
     assert_eq!(val["hasLiveBlurRule"], json!(false));
 
@@ -304,7 +371,12 @@ fn test_raster_downscale_and_alpha_avatar_encoding() {
 
     // 2. Oversized transparent avatar (400x400 RGBA -> resized to 256x256 lossless WebP/PNG)
     let av_img = ImageBuffer::from_fn(400, 400, |x, y| {
-        Rgba([(x % 255) as u8, (y % 255) as u8, 180, if x < 200 { 255 } else { 128 }])
+        Rgba([
+            (x % 255) as u8,
+            (y % 255) as u8,
+            180,
+            if x < 200 { 255 } else { 128 },
+        ])
     });
     av_img
         .save_with_format(assets_dir.join("avatar.png"), ImageFormat::Png)
@@ -347,9 +419,7 @@ fn test_raster_downscale_and_alpha_avatar_encoding() {
     // Verify resized wallpaper dimensions == 600x400
     let wp_uri = v["Test Theme"]["wallpaper"].as_str().unwrap();
     assert!(wp_uri.starts_with("data:image/jpeg;base64,"));
-    let wp_bytes = BASE64
-        .decode(wp_uri.split_once(',').unwrap().1)
-        .unwrap();
+    let wp_bytes = BASE64.decode(wp_uri.split_once(',').unwrap().1).unwrap();
     let wp_dec = image::load_from_memory(&wp_bytes).unwrap();
     assert_eq!((wp_dec.width(), wp_dec.height()), (600, 400));
 
@@ -359,12 +429,90 @@ fn test_raster_downscale_and_alpha_avatar_encoding() {
         av_uri.starts_with("data:image/webp;base64,")
             || av_uri.starts_with("data:image/png;base64,")
     );
-    let av_bytes = BASE64
-        .decode(av_uri.split_once(',').unwrap().1)
-        .unwrap();
+    let av_bytes = BASE64.decode(av_uri.split_once(',').unwrap().1).unwrap();
     let av_dec = image::load_from_memory(&av_bytes).unwrap();
     assert_eq!((av_dec.width(), av_dec.height()), (256, 256));
     assert!(av_dec.color().has_alpha());
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_cdp_discovery_accepts_chunk_extensions_and_trailers() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 1024]).unwrap();
+        stream.write_all(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;sample=on\r\n[]\r\n0\r\nX-Example: yes\r\n\r\n"
+        ).unwrap();
+        thread::sleep(Duration::from_millis(800));
+    });
+    assert!(fetch_targets(port, Duration::from_millis(500))
+        .unwrap()
+        .is_empty());
+    worker.join().unwrap();
+}
+
+#[test]
+fn test_cdp_discovery_enforces_response_size() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 1024]).unwrap();
+        let body = format!("[{}]", " ".repeat(1024 * 1024));
+        let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        stream.write_all(header.as_bytes()).unwrap();
+        let _ = stream.write_all(body.as_bytes());
+    });
+    assert!(fetch_targets(port, Duration::from_secs(2)).is_err());
+    worker.join().unwrap();
+}
+
+#[test]
+fn test_cdp_checked_discovery_checks_peer_before_request() {
+    use agy_theme::cdp::fetch_targets_checked;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
+    });
+    let rejection = fetch_targets_checked(port, Duration::from_secs(1), |_| {
+        Err("fixture peer is unauthorized".into())
+    })
+    .unwrap_err();
+    assert_eq!(rejection.to_string(), "fixture peer is unauthorized");
+    worker.join().unwrap();
+}
+
+#[test]
+fn test_websocket_reassembles_fragmented_message() {
+    use agy_theme::ws::{WsClient, WsEvent};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        mock_ws_accept(&mut stream);
+        stream
+            .write_all(&[0x01, 0x02, b'o', b'k', 0x80, 0x01, b'!'])
+            .unwrap();
+    });
+    let mut client = WsClient::connect(
+        &format!("ws://127.0.0.1:{port}/devtools/page/MOCK"),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    match client.read_event().unwrap() {
+        WsEvent::Text(message) => assert_eq!(message, "ok!"),
+        other => panic!("expected text, got {other:?}"),
+    }
+    worker.join().unwrap();
 }

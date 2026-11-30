@@ -1,0 +1,35 @@
+name: Regression checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked --all-targets
+      - run: cargo +stable build --release --locked
+      - run: node --check engine/core.js
+      - run: node --test tests/renderer.test.cjs
+      - run: bash -n scripts/install-unix.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $parseErrors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path (Get-Location) 'scripts/install-win.ps1'),
+              [ref]$null, [ref]$parseErrors)
+          if ($parseErrors) { $parseErrors; exit 1 }
+          ./tests/installer-win.tests.ps1

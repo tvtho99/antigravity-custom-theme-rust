@@ -39,24 +39,22 @@ echo   [5] Xem danh sach preset (Themes)
 echo   [6] Chay ngam + tu build khi sua themes.json (Watch Mode)
 echo   [7] Tam dung daemon (Stop)
 echo   [8] Go cai dat ^& Khoi phuc giao dien mac dinh (Uninstall)
-echo   [9] Build lai binary Rust (cargo build --release)
+echo   [9] Build lai binary Rust (cargo build --release --locked)
 echo   [0] Thoat
 echo ============================================================
 echo.
-set "CHOICE="
-set /p "CHOICE=Chon chuc nang (0-9): "
-echo.
-
-if "%CHOICE%"=="1" goto do_install
-if "%CHOICE%"=="2" goto do_build
-if "%CHOICE%"=="3" goto do_status
-if "%CHOICE%"=="4" goto do_verify
-if "%CHOICE%"=="5" goto do_themes
-if "%CHOICE%"=="6" goto do_watch
-if "%CHOICE%"=="7" goto do_stop
-if "%CHOICE%"=="8" goto do_uninstall
-if "%CHOICE%"=="9" goto do_rebuild_rust
-if "%CHOICE%"=="0" goto do_exit
+choice /C 1234567890 /N /M "Chon chuc nang (0-9): "
+if errorlevel 255 goto menu
+if errorlevel 10 goto do_exit
+if errorlevel 9 goto do_rebuild_rust
+if errorlevel 8 goto do_uninstall
+if errorlevel 7 goto do_stop
+if errorlevel 6 goto do_watch
+if errorlevel 5 goto do_themes
+if errorlevel 4 goto do_verify
+if errorlevel 3 goto do_status
+if errorlevel 2 goto do_build
+if errorlevel 1 goto do_install
 
 echo [!] Lua chon khong hop le. Vui long nhap so tu 0 den 9.
 pause
@@ -66,9 +64,8 @@ goto menu
 "%CLI_EXE%" --root "%REPO_ROOT%" install
 echo.
 echo [Luu y] Neu day la lan cai dau tien (Antigravity v2.33.0+):
-echo   1. Chuot phai icon Antigravity o System Tray -^> Quit (thoat han).
-echo   2. Mo lai Antigravity tu shortcut Desktop hoac Start Menu.
-echo   3. Bam nut "Custom theme" o sidebar trai de doi theme.
+echo   Xem README.md de ket noi voi phien thu Antigravity rieng.
+echo   Shortcut Antigravity hien co duoc giu nguyen.
 echo.
 pause
 goto menu
@@ -122,11 +119,14 @@ if errorlevel 1 (
     pause
     goto menu
 )
-"%CLI_EXE%" --root "%REPO_ROOT%" stop >nul 2>&1
-powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Stop-ScheduledTask -TaskName 'AntigravityCustomTheme' -ErrorAction SilentlyContinue" >nul 2>&1
-timeout /t 1 /nobreak >nul
-echo [Build] Dang bien dich ban Release (cargo build --release)...
-cargo build --release
+"%CLI_EXE%" --root "%REPO_ROOT%" stop
+if errorlevel 1 (
+    echo [Loi] Khong xac nhan duoc daemon da dung.
+    pause
+    goto menu
+)
+echo [Build] Dang bien dich ban Release (cargo build --release --locked)...
+cargo build --release --locked
 if errorlevel 1 (
     echo [Loi] Bien dich that bai!
 ) else (
@@ -149,10 +149,10 @@ if errorlevel 1 (
     echo Hay cai Rust tai https://rustup.rs/ roi mo lai agy-theme.bat.
     exit /b 1
 )
-echo [Setup] Dang bien dich lan dau (cargo build --release)...
-cargo build --release
+echo [Setup] Dang bien dich lan dau (cargo build --release --locked)...
+cargo build --release --locked
 if errorlevel 1 (
-    echo [Loi] cargo build --release that bai.
+    echo [Loi] cargo build --release --locked that bai.
     exit /b 1
 )
 exit /b 0

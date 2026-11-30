@@ -1,10 +1,13 @@
 use crate::builder::{build_payload, BuildOptions, DEFAULT_MAX_DIM};
-use crate::cdp::{cleanup_open_pages, fetch_targets, filter_antigravity_pages};
-use crate::paths::{read_port_info, resolve_daemon_exe, resolve_port_file, AppPaths};
-use crate::sys::{is_pid_alive, process_memory_stats, spawn_detached, terminate_pid};
+use crate::cdp::{cleanup_open_pages_at, discover_session_pages};
+use crate::daemon_control::{check_legacy_pid, lock_command, request_stop, running_pid};
+use crate::paths::{read_verified_session, resolve_daemon_exe, AppPaths};
+use crate::sys::{process_memory_stats, spawn_detached};
 use crate::Result;
 use std::fs;
 use std::path::Path;
+#[cfg(unix)]
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -13,39 +16,115 @@ const SERVICE_LABEL: &str = "io.antigravity.custom-theme";
 #[cfg(all(unix, not(target_os = "macos")))]
 const SYSTEMD_UNIT: &str = "antigravity-custom-theme.service";
 
-pub fn read_running_pid(paths: &AppPaths) -> Option<u32> {
-    let raw = fs::read_to_string(&paths.pid_file).ok()?;
-    let pid: u32 = raw.trim().parse().ok()?;
-    if pid > 0 && is_pid_alive(pid) {
-        Some(pid)
-    } else {
-        None
+const INSTALL_MANIFEST: &str = "agy-installation.json";
+
+#[cfg(any(unix, test))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeFileManifest {
+    version: u8,
+    kind: String,
+    path: std::path::PathBuf,
+    content: String,
+}
+
+#[cfg(any(unix, test))]
+impl NativeFileManifest {
+    fn new(kind: &str, path: &Path, content: &[u8]) -> Result<Self> {
+        Ok(Self {
+            version: 1,
+            kind: kind.into(),
+            path: path.into(),
+            content: std::str::from_utf8(content)?.into(),
+        })
     }
+
+    fn owned_bytes(&self, kind: &str, path: &Path) -> Result<Option<Vec<u8>>> {
+        if self.version != 1 || self.kind != kind || self.path != path {
+            return Err("Installation manifest does not identify this service".into());
+        }
+        let content = read_registration_file(path)?;
+        if content
+            .as_ref()
+            .is_some_and(|bytes| *bytes != self.content.as_bytes())
+        {
+            return Err("Service registration changed since installation and was preserved".into());
+        }
+        Ok(content)
+    }
+}
+
+#[cfg(unix)]
+fn installed_registration(
+    paths: &AppPaths,
+    kind: &str,
+    path: &Path,
+    expected_root: &[&str],
+    marker: &str,
+) -> Result<Option<Vec<u8>>> {
+    match read_registration_file(&paths.root.join(INSTALL_MANIFEST))? {
+        Some(json) => {
+            let manifest: NativeFileManifest = serde_json::from_slice(&json)?;
+            manifest.owned_bytes(kind, path)
+        }
+        None => read_owned_registration(path, expected_root, marker),
+    }
+}
+
+#[cfg(unix)]
+fn write_install_manifest(paths: &AppPaths, kind: &str, path: &Path, content: &[u8]) -> Result<()> {
+    let record = NativeFileManifest::new(kind, path, content)?;
+    crate::config::atomic_write(
+        &paths.root.join(INSTALL_MANIFEST),
+        &serde_json::to_vec_pretty(&record)?,
+    )
+}
+
+#[cfg(any(unix, test))]
+fn read_registration_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= 128 * 1024 => {}
+        Ok(_) => return Err("Invalid service registration or installation manifest file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    Ok(Some(crate::builder::read_bounded_file(path, 128 * 1024)?))
+}
+
+#[cfg(unix)]
+fn restore_service_file(
+    kind: &str,
+    path: &Path,
+    written: &[u8],
+    previous: Option<&[u8]>,
+) -> Result<()> {
+    let replacement = NativeFileManifest::new(kind, path, written)?;
+    if replacement.owned_bytes(kind, path)?.is_some() {
+        if let Some(original) = previous {
+            crate::config::atomic_write(path, original)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn read_running_pid(paths: &AppPaths) -> Option<u32> {
+    running_pid(paths).ok().flatten()
 }
 
 pub fn stop_daemon(paths: &AppPaths) -> Result<Option<u32>> {
-    if !paths.pid_file.is_file() {
-        return Ok(None);
-    }
-    let raw = fs::read_to_string(&paths.pid_file).unwrap_or_default();
-    let pid: u32 = raw.trim().parse().unwrap_or(0);
-    let stopped = if pid > 0 && is_pid_alive(pid) {
-        terminate_pid(pid);
-        for _ in 0..10 {
-            thread::sleep(Duration::from_millis(80));
-            if !is_pid_alive(pid) {
-                break;
-            }
-        }
-        Some(pid)
-    } else {
-        None
-    };
-    let _ = fs::remove_file(&paths.pid_file);
-    Ok(stopped)
+    let _operation = lock_command(paths)?;
+    request_stop(paths)
 }
 
 pub fn start_daemon(paths: &AppPaths, watch_themes: bool) -> Result<u32> {
+    let _operation = lock_command(paths)?;
+    start_daemon_inner(paths, watch_themes)
+}
+
+fn start_daemon_inner(paths: &AppPaths, watch_themes: bool) -> Result<u32> {
+    check_legacy_pid(paths)?;
     if !paths.payload_js.is_file() {
         println!("[agy-theme] dist/theme_payload.js missing; building payload...");
         let rep = build_payload(&BuildOptions {
@@ -62,7 +141,7 @@ pub fn start_daemon(paths: &AppPaths, watch_themes: bool) -> Result<u32> {
         );
     }
 
-    if let Some(old_pid) = stop_daemon(paths)? {
+    if let Some(old_pid) = request_stop(paths)? {
         println!("[agy-theme] Stopped previous daemon (PID {old_pid}).");
     }
 
@@ -84,12 +163,12 @@ pub fn start_daemon(paths: &AppPaths, watch_themes: bool) -> Result<u32> {
         args.push("--watch-themes");
     }
 
-    let _spawned_pid = spawn_detached(&daemon_exe, &args, &paths.root)?;
+    let spawned_pid = spawn_detached(&daemon_exe, &args, &paths.root)?;
 
     for _ in 0..20 {
         thread::sleep(Duration::from_millis(150));
-        if let Some(pid) = read_running_pid(paths) {
-            return Ok(pid);
+        if read_running_pid(paths) == Some(spawned_pid) {
+            return Ok(spawned_pid);
         }
     }
 
@@ -112,7 +191,8 @@ pub fn print_status(paths: &AppPaths) {
         }
     );
 
-    if let Some(pid) = read_running_pid(paths) {
+    let daemon = running_pid(paths);
+    if let Ok(Some(pid)) = daemon {
         let mem_str = match process_memory_stats(pid) {
             Some(ms) => match ms.private_kb {
                 Some(priv_kb) => format!(
@@ -125,33 +205,31 @@ pub fn print_status(paths: &AppPaths) {
             None => "RAM unavailable".to_string(),
         };
         println!("Daemon:      RUNNING (PID {pid} | {mem_str})");
+    } else if let Err(error) = daemon {
+        println!("Daemon:      {error}");
     } else {
         println!("Daemon:      STOPPED");
     }
 
-    match read_port_info() {
-        Some(info) => {
-            let pages = fetch_targets(info.port, Duration::from_millis(1200))
-                .map(filter_antigravity_pages)
-                .map(|v| v.len())
-                .unwrap_or(0);
-            println!(
-                "Antigravity: CDP port {} active ({} matching page(s)) [{}]",
+    match read_verified_session(paths) {
+        Ok(Some(info)) => match discover_session_pages(&info, Duration::from_millis(1200)) {
+            Ok(pages) => println!(
+                "Antigravity: CDP port {} verified ({} matching page(s))",
                 info.port,
-                pages,
-                info.port_file.display()
-            );
+                pages.len()
+            ),
+            Err(_) => println!("Antigravity: waiting for the configured CDP process"),
+        },
+        Ok(None) => {
+            println!("Antigravity: waiting for an isolated profile (see configure-session)")
         }
-        None => {
-            println!(
-                "Antigravity: DevToolsActivePort not found ({})",
-                resolve_port_file().display()
-            );
-        }
+        Err(error) => println!("Antigravity: {error}"),
     }
 }
 
 pub fn install(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Result<()> {
+    let _operation = lock_command(paths)?;
+    check_legacy_pid(paths)?;
     if !paths.payload_js.is_file() {
         println!("[install] Building dist/theme_payload.js...");
         let rep = build_payload(&BuildOptions {
@@ -169,18 +247,10 @@ pub fn install(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Result
         );
     }
 
-    if let Some(old_pid) = stop_daemon(paths)? {
-        println!("[install] Stopped existing daemon (PID {old_pid}).");
-    }
-
-    // Remove legacy VBS launcher if migrating from the Node.js version.
-    if paths.legacy_vbs.is_file() {
-        let _ = fs::remove_file(&paths.legacy_vbs);
-    }
-
     #[cfg(windows)]
     {
         install_windows(paths, no_startup, watch_themes)?;
+        report_legacy_debug_shortcuts();
     }
 
     #[cfg(target_os = "macos")]
@@ -197,27 +267,81 @@ pub fn install(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Result
 }
 
 pub fn uninstall(paths: &AppPaths) -> Result<()> {
-    remove_autostart(paths);
+    uninstall_with_options(paths, false)
+}
 
-    if let Some(pid) = stop_daemon(paths)? {
+pub fn uninstall_with_options(paths: &AppPaths, no_startup: bool) -> Result<()> {
+    let _operation = lock_command(paths)?;
+    check_legacy_pid(paths)?;
+    if !no_startup {
+        remove_autostart(paths)?;
+    }
+    let shutdown = request_stop(paths);
+    #[cfg(unix)]
+    if !no_startup {
+        let record = paths.root.join(INSTALL_MANIFEST);
+        if read_registration_file(&record)?.is_some() {
+            fs::remove_file(record)?;
+        }
+    }
+
+    if let Some(pid) = shutdown? {
         println!("[uninstall] Stopped daemon PID {pid}.");
     } else {
         println!("[uninstall] No active daemon running.");
     }
 
-    match cleanup_open_pages() {
+    match cleanup_open_pages_at(paths) {
         Ok(0) => println!("[uninstall] No open Antigravity CDP pages to clear."),
         Ok(n) => println!("[uninstall] Cleared theme from {n} open Antigravity page(s)."),
         Err(e) => println!("[uninstall] CDP cleanup skipped ({e})."),
     }
 
-    println!("[uninstall] Done. Antigravity custom theme removed.");
+    #[cfg(windows)]
+    report_legacy_debug_shortcuts();
+    if no_startup {
+        println!("[uninstall] Session removed. Existing startup registrations and theme settings were retained.");
+    } else {
+        println!("[uninstall] Daemon registration removed. Theme settings were retained.");
+    }
     Ok(())
 }
 
 #[cfg(windows)]
-fn ps_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+fn report_legacy_debug_shortcuts() {
+    let discovery = r#"
+$ErrorActionPreference = 'Stop'
+$wsh = New-Object -ComObject WScript.Shell
+$places = @(
+    [Environment]::GetFolderPath('DesktopDirectory'),
+    [Environment]::GetFolderPath('Programs'),
+    [Environment]::GetFolderPath('Startup'),
+    (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar')
+)
+foreach ($directory in ($places | Select-Object -Unique)) {
+    if (!$directory -or !(Test-Path -LiteralPath $directory -PathType Container)) { continue }
+    Get-ChildItem -LiteralPath $directory -Recurse -File -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+        try {
+            $shortcut = $wsh.CreateShortcut($_.FullName)
+            if ([IO.Path]::GetFileName($shortcut.TargetPath) -ieq 'Antigravity.exe' -and $shortcut.Arguments -match '(?:^|\s)--remote-debugging-port=0(?:\s|$)') {
+                [Console]::WriteLine($_.FullName)
+            }
+        } catch {}
+    }
+}
+"#;
+    if let Ok(output) = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", discovery])
+        .output()
+    {
+        if output.status.success() {
+            for shortcut in String::from_utf8_lossy(&output.stdout).lines() {
+                println!(
+                    "[Antigravity] Review previously enabled CDP flag on shortcut: {shortcut}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -225,148 +349,110 @@ const WIN_TASK_NAME: &str = "AntigravityCustomTheme";
 
 #[cfg(windows)]
 fn install_windows(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Result<()> {
-    use std::process::Command;
-
-    let daemon_exe = resolve_daemon_exe();
-    let root_str = paths.root.to_string_lossy();
-    let daemon_str = daemon_exe.to_string_lossy();
-    let mut daemon_args = format!("--root \"{}\"", root_str);
-    if watch_themes {
-        daemon_args.push_str(" --watch-themes");
+    if no_startup {
+        let pid = start_daemon_inner(paths, watch_themes)?;
+        println!(
+            "[install] Daemon PID {pid}. Existing startup registrations were left as configured."
+        );
+        return Ok(());
     }
 
-    // Patch Antigravity.lnk shortcuts with --remote-debugging-port=0, and register
-    // Windows Task Scheduler service (with Startup .lnk fallback) so the daemon survives
-    // closing & reopening Antigravity immediately without requiring a reboot.
-    let setup_persistence_block = if no_startup {
-        String::new()
+    let daemon = resolve_daemon_exe();
+    let root = paths.root.to_string_lossy();
+    let root_argument = root.replace('/', "\\");
+    let trailing = root_argument.ends_with('\\');
+    let escaped_root = if trailing {
+        format!("{root_argument}\\")
     } else {
-        format!(
-            r#"
-$TaskName = {task_q}
-$StartupDir = [Environment]::GetFolderPath('Startup')
-$ShortcutPath = Join-Path $StartupDir 'AntigravityCustomTheme.lnk'
-$TaskRegistered = $false
-
-try {{
-    $Action = New-ScheduledTaskAction -Execute {daemon_q} -Argument {args_q} -WorkingDirectory {root_q}
-    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-    $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-    Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Description 'Antigravity Custom Theme Rust Daemon' -Force -ErrorAction Stop | Out-Null
-    Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-    $TaskRegistered = $true
-    if (Test-Path $ShortcutPath) {{ Remove-Item $ShortcutPath -Force -ErrorAction SilentlyContinue }}
-    Write-Host "[install] Windows Scheduled Task registered & started: $TaskName (independent of Antigravity lifecycle)"
-}} catch {{
-    Write-Host "[install] Task Scheduler unavailable ($($_.Exception.Message)); falling back to Startup shortcut."
-    $Sc = $WshShell.CreateShortcut($ShortcutPath)
-    $Sc.TargetPath = {daemon_q}
-    $Sc.Arguments = {args_q}
-    $Sc.WorkingDirectory = {root_q}
-    $Sc.WindowStyle = 7
-    $Sc.Description = 'Antigravity Custom Theme Rust Daemon'
-    $Sc.Save()
-    Write-Host "[install] Startup shortcut created (direct native Rust binary): $ShortcutPath"
-}}
-"#,
-            task_q = ps_single_quote(WIN_TASK_NAME),
-            daemon_q = ps_single_quote(&daemon_str),
-            args_q = ps_single_quote(&daemon_args),
-            root_q = ps_single_quote(&root_str),
-        )
+        root_argument
     };
+    let prefix = daemon_command_prefix(&daemon);
+    let watch = if watch_themes { " --watch-themes" } else { "" };
+    let arguments = format!("{prefix}--root \"{escaped_root}\"{watch}");
+    windows_registration(paths, "check", &daemon, &arguments, false)?;
+    let was_running = request_stop(paths)?.is_some();
+    let output = windows_registration(paths, "install", &daemon, &arguments, was_running)?;
+    println!("[install] {output}");
+    Ok(())
+}
 
-    let ps_script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-$WshShell = New-Object -ComObject WScript.Shell
-$SearchDirs = @(
-    [Environment]::GetFolderPath('DesktopDirectory'),
-    [Environment]::GetFolderPath('Programs'),
-    [Environment]::GetFolderPath('Startup'),
-    (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar')
-) | Where-Object {{ $_ -and (Test-Path $_) }}
-
-foreach ($Dir in $SearchDirs) {{
-    Get-ChildItem -Path $Dir -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {{
-        try {{
-            $Sc = $WshShell.CreateShortcut($_.FullName)
-            if ($Sc.TargetPath -and ($Sc.TargetPath -imatch '\\Antigravity\.exe$')) {{
-                if ($Sc.Arguments -notmatch '--remote-debugging-port') {{
-                    $Sc.Arguments = ("$($Sc.Arguments) --remote-debugging-port=0").Trim()
-                    $Sc.Save()
-                    Write-Host "[install] Patched CDP flag on shortcut: $($_.FullName)"
-                }}
-            }}
-        }} catch {{}}
-    }}
-}}
-{setup_persistence_block}
-"#
-    );
-
-    let output = Command::new("powershell.exe")
+#[cfg(windows)]
+fn windows_registration(
+    paths: &AppPaths,
+    mode: &str,
+    daemon: &Path,
+    arguments: &str,
+    was_running: bool,
+) -> Result<String> {
+    let output = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
             "-Command",
-            &ps_script,
+            include_str!("install-windows.ps1"),
         ])
+        .env("AGY_INSTALL_TASK", WIN_TASK_NAME)
+        .env("AGY_INSTALL_DAEMON", daemon)
+        .env("AGY_INSTALL_ARGS", arguments)
+        .env("AGY_INSTALL_ROOT", &paths.root)
+        .env("AGY_INSTALL_MANIFEST", paths.root.join(INSTALL_MANIFEST))
+        .env("AGY_INSTALL_MODE", mode)
+        .env(
+            "AGY_INSTALL_WAS_RUNNING",
+            if was_running { "1" } else { "0" },
+        )
         .output()?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stdout.trim().is_empty() {
-        print!("{stdout}");
-    }
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Windows shortcut/service setup failed: {stderr}").into());
+        return Err(format!(
+            "Windows startup {mode} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
     }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
 
-    // Wait briefly for Task Scheduler to spawn daemon.pid; otherwise spawn detached directly.
-    let mut running_pid = None;
-    if !no_startup {
-        for _ in 0..12 {
-            if let Some(pid) = read_running_pid(paths) {
-                running_pid = Some(pid);
-                break;
-            }
-            thread::sleep(Duration::from_millis(150));
-        }
+fn daemon_command_prefix(executable: &Path) -> &'static str {
+    if executable
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("agy-theme-daemon"))
+    {
+        ""
+    } else {
+        "daemon "
     }
-    let pid = match running_pid {
-        Some(p) => p,
-        None => start_daemon(paths, watch_themes)?,
-    };
-
-    let mem_note = process_memory_stats(pid)
-        .map(|m| format!(" (~{:.2} MB RAM)", m.working_set_kb as f64 / 1024.0))
-        .unwrap_or_default();
-    println!("[install] Rust daemon running silently (PID {pid}){mem_note}.");
-
-    if read_port_info().is_none() {
-        println!(
-            "[install] Note: DevToolsActivePort not found yet. Quit Antigravity completely (System Tray -> Quit) and reopen from Start Menu (if using a Taskbar pin, unpin and re-pin from Start Menu)."
-        );
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
 fn install_macos(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Result<()> {
-    use std::process::Command;
     if no_startup {
-        let pid = start_daemon(paths, watch_themes)?;
+        let pid = start_daemon_inner(paths, watch_themes)?;
         println!("[install] Rust daemon running (PID {pid}).");
         return Ok(());
     }
     let daemon_exe = resolve_daemon_exe();
+    let prefix = daemon_command_prefix(&daemon_exe);
+    let fallback_arg = if prefix.is_empty() {
+        ""
+    } else {
+        "        <string>daemon</string>\n"
+    };
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     let plist_dir = Path::new(&home).join("Library").join("LaunchAgents");
     fs::create_dir_all(&plist_dir)?;
     let plist_path = plist_dir.join(format!("{SERVICE_LABEL}.plist"));
+    let ownership = format!(
+        "<string>{}</string>",
+        xml_text(&paths.root.to_string_lossy())
+    );
+    let previous = installed_registration(
+        paths,
+        "launchd",
+        &plist_path,
+        &[&ownership],
+        &format!("<string>{SERVICE_LABEL}</string>"),
+    )?;
 
     let extra_arg = if watch_themes {
         "        <string>--watch-themes</string>\n"
@@ -383,7 +469,7 @@ fn install_macos(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Resu
     <key>ProgramArguments</key>
     <array>
         <string>{}</string>
-        <string>--root</string>
+{fallback_arg}        <string>--root</string>
         <string>{}</string>
 {extra_arg}    </array>
     <key>WorkingDirectory</key>
@@ -391,7 +477,7 @@ fn install_macos(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Resu
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict><key>SuccessfulExit</key><false/></dict>
     <key>StandardOutPath</key>
     <string>{}</string>
     <key>StandardErrorPath</key>
@@ -399,120 +485,277 @@ fn install_macos(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Resu
 </dict>
 </plist>
 "#,
-        daemon_exe.display(),
-        paths.root.display(),
-        paths.root.display(),
-        paths.log_file.display(),
-        paths.log_file.display(),
+        xml_text(&daemon_exe.to_string_lossy()),
+        xml_text(&paths.root.to_string_lossy()),
+        xml_text(&paths.root.to_string_lossy()),
+        xml_text(&paths.log_file.to_string_lossy()),
+        xml_text(&paths.log_file.to_string_lossy()),
     );
-    fs::write(&plist_path, plist)?;
-
-    let _ = Command::new("launchctl")
-        .args(["unload", &plist_path.to_string_lossy()])
-        .output();
-    let _ = Command::new("launchctl")
-        .args(["load", "-w", &plist_path.to_string_lossy()])
-        .output();
-    println!("[install] LaunchAgent installed: {}", plist_path.display());
+    let was_loaded = previous.is_some()
+        && Command::new("launchctl")
+            .args(["list", SERVICE_LABEL])
+            .output()?
+            .status
+            .success();
+    request_stop(paths)?;
+    let plist_arg = plist_path.to_string_lossy();
+    if was_loaded {
+        require_success(
+            Command::new("launchctl").args(["unload", &plist_arg]),
+            "launchctl unload",
+        )?;
+    }
+    let published = crate::config::atomic_write(&plist_path, plist.as_bytes());
+    let result = match published {
+        Ok(()) => {
+            let result = require_success(
+                Command::new("launchctl").args(["load", "-w", &plist_arg]),
+                "launchctl load",
+            )
+            .and_then(|_| wait_for_daemon(paths))
+            .and_then(|pid| {
+                write_install_manifest(paths, "launchd", &plist_path, plist.as_bytes())?;
+                Ok(pid)
+            });
+            if result.is_err() {
+                NativeFileManifest::new("launchd", &plist_path, plist.as_bytes())?
+                    .owned_bytes("launchd", &plist_path)?;
+                if Command::new("launchctl")
+                    .args(["list", SERVICE_LABEL])
+                    .output()?
+                    .status
+                    .success()
+                {
+                    require_success(
+                        Command::new("launchctl").args(["unload", &plist_arg]),
+                        "launchctl rollback unload",
+                    )?;
+                }
+                restore_service_file(
+                    "launchd",
+                    &plist_path,
+                    plist.as_bytes(),
+                    previous.as_deref(),
+                )?;
+            }
+            result
+        }
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(pid) => println!("[install] LaunchAgent started daemon PID {pid}"),
+        Err(error) => {
+            if previous.is_some() && was_loaded {
+                require_success(
+                    Command::new("launchctl").args(["load", "-w", &plist_arg]),
+                    "launchctl rollback load",
+                )?;
+            }
+            return Err(error);
+        }
+    }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn xml_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(unix)]
+fn require_success(command: &mut std::process::Command, label: &str) -> Result<()> {
+    let result = command.output()?;
+    if !result.status.success() {
+        return Err(format!(
+            "{label} failed: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[cfg(any(unix, test))]
+fn read_owned_registration(
+    path: &Path,
+    expected_root: &[&str],
+    project_marker: &str,
+) -> Result<Option<Vec<u8>>> {
+    let Some(config) = read_registration_file(path)? else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(&config)?;
+    let lines = || text.lines().map(str::trim);
+    if !lines().any(|line| expected_root.contains(&line))
+        || !lines().any(|line| line == project_marker)
+    {
+        return Err("Service registration belongs to another installation".into());
+    }
+    Ok(Some(config))
+}
+
+#[cfg(unix)]
+fn wait_for_daemon(paths: &AppPaths) -> Result<u32> {
+    for _ in 0..20 {
+        if let Some(pid) = read_running_pid(paths) {
+            return Ok(pid);
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    Err("Service manager did not start a verified theme daemon".into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn unit_path() -> std::path::PathBuf {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(&std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        });
+    xdg.join("systemd").join("user").join(SYSTEMD_UNIT)
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn systemd_path(path: &Path) -> Result<String> {
+    let value = path.to_str().ok_or("Service path must be valid UTF-8")?;
+    if value.chars().any(char::is_control) {
+        return Err("Service path contains a control character".into());
+    }
+    let value = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
+    Ok(format!("\"{value}\""))
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn systemd_working_directory(path: &Path) -> Result<String> {
+    let value = path
+        .to_str()
+        .ok_or("Working directory must be valid UTF-8")?;
+    if !value.starts_with('/') || value.chars().any(char::is_control) || value.trim() != value {
+        return Err("Invalid systemd working directory".into());
+    }
+    Ok(value.replace('%', "%%"))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn install_linux(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Result<()> {
-    use std::process::Command;
     if no_startup {
-        let pid = start_daemon(paths, watch_themes)?;
+        let pid = start_daemon_inner(paths, watch_themes)?;
         println!("[install] Rust daemon running (PID {pid}).");
         return Ok(());
     }
-    let daemon_exe = resolve_daemon_exe();
     let has_systemd = Command::new("systemctl")
-        .args(["--user", "status"])
+        .args(["--user", "show-environment"])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-
-    if has_systemd {
-        let xdg = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| {
-            format!("{}/.config", std::env::var("HOME").unwrap_or_default())
-        });
-        let unit_dir = Path::new(&xdg).join("systemd").join("user");
-        fs::create_dir_all(&unit_dir)?;
-        let unit_path = unit_dir.join(SYSTEMD_UNIT);
-        let extra = if watch_themes { " --watch-themes" } else { "" };
-        let unit = format!(
-            "[Unit]\nDescription=Antigravity Custom Theme Rust Daemon\nAfter=graphical-session.target\n\n[Service]\nType=simple\nWorkingDirectory={}\nExecStart={} --root \"{}\"{extra}\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n",
-            paths.root.display(),
-            daemon_exe.display(),
-            paths.root.display()
-        );
-        fs::write(&unit_path, unit)?;
-        let _ = Command::new("systemctl")
-            .args(["--user", "daemon-reload"])
-            .status();
-        let _ = Command::new("systemctl")
-            .args(["--user", "enable", "--now", SYSTEMD_UNIT])
-            .status();
-        println!(
-            "[install] systemd user service active: {}",
-            unit_path.display()
-        );
-    } else {
-        let pid = start_daemon(paths, watch_themes)?;
+        .is_ok_and(|out| out.status.success());
+    if !has_systemd {
+        let pid = start_daemon_inner(paths, watch_themes)?;
         println!("[install] systemd --user unavailable; started detached Rust daemon (PID {pid}).");
+        return Ok(());
+    }
+
+    let daemon_exe = resolve_daemon_exe();
+    let prefix = daemon_command_prefix(&daemon_exe);
+    let exe = systemd_path(&daemon_exe)?;
+    let root = systemd_path(&paths.root)?;
+    let working_directory = systemd_working_directory(&paths.root)?;
+    let watch = if watch_themes { " --watch-themes" } else { "" };
+    let unit = format!(
+        "[Unit]\nDescription=Antigravity Custom Theme Rust Daemon\nAfter=graphical-session.target\n\n[Service]\nType=simple\nWorkingDirectory={working_directory}\nExecStart=:{exe} {prefix}--root {root}{watch}\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n",
+    );
+    let unit_path = unit_path();
+    let expected_root = format!("WorkingDirectory={working_directory}");
+    let quoted_root = format!("WorkingDirectory={root}");
+    let legacy_root = format!("WorkingDirectory={}", paths.root.display());
+    let previous = installed_registration(
+        paths,
+        "systemd",
+        &unit_path,
+        &[&expected_root, &quoted_root, &legacy_root],
+        "Description=Antigravity Custom Theme Rust Daemon",
+    )?;
+    let previously_running = previous.is_some()
+        && Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", SYSTEMD_UNIT])
+            .status()
+            .is_ok_and(|status| status.success());
+    let previously_enabled = previous.is_some()
+        && Command::new("systemctl")
+            .args(["--user", "is-enabled", "--quiet", SYSTEMD_UNIT])
+            .status()
+            .is_ok_and(|status| status.success());
+    request_stop(paths)?;
+    if previous.is_some() {
+        require_success(
+            Command::new("systemctl").args(["--user", "stop", SYSTEMD_UNIT]),
+            "systemctl stop",
+        )?;
+    }
+    let published = crate::config::atomic_write(&unit_path, unit.as_bytes());
+    let result = match published {
+        Ok(()) => {
+            let result = require_success(
+                Command::new("systemctl").args(["--user", "daemon-reload"]),
+                "systemctl daemon-reload",
+            )
+            .and_then(|_| {
+                require_success(
+                    Command::new("systemctl").args(["--user", "enable", "--now", SYSTEMD_UNIT]),
+                    "systemctl enable --now",
+                )
+            })
+            .and_then(|_| wait_for_daemon(paths))
+            .and_then(|pid| {
+                write_install_manifest(paths, "systemd", &unit_path, unit.as_bytes())?;
+                Ok(pid)
+            });
+            if result.is_err() {
+                NativeFileManifest::new("systemd", &unit_path, unit.as_bytes())?
+                    .owned_bytes("systemd", &unit_path)?;
+                let cleanup = require_success(
+                    Command::new("systemctl").args(["--user", "disable", "--now", SYSTEMD_UNIT]),
+                    "systemctl rollback disable --now",
+                );
+                restore_service_file("systemd", &unit_path, unit.as_bytes(), previous.as_deref())?;
+                require_success(
+                    Command::new("systemctl").args(["--user", "daemon-reload"]),
+                    "systemctl rollback daemon-reload",
+                )?;
+                if previously_enabled {
+                    require_success(
+                        Command::new("systemctl").args(["--user", "enable", SYSTEMD_UNIT]),
+                        "systemctl rollback enable",
+                    )?;
+                }
+                cleanup?;
+            }
+            result
+        }
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(pid) => println!("[install] systemd started daemon PID {pid}"),
+        Err(error) => {
+            if previous.is_some() && previously_running {
+                require_success(
+                    Command::new("systemctl").args(["--user", "start", SYSTEMD_UNIT]),
+                    "systemctl rollback start",
+                )?;
+            }
+            return Err(error);
+        }
     }
     Ok(())
 }
 
-fn remove_autostart(paths: &AppPaths) {
+fn remove_autostart(paths: &AppPaths) -> Result<()> {
     #[cfg(windows)]
-    {
-        use std::process::Command;
-        let ps = format!(
-            "if (Get-ScheduledTask -TaskName {t} -ErrorAction SilentlyContinue) {{ Stop-ScheduledTask -TaskName {t} -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName {t} -Confirm:$false -ErrorAction SilentlyContinue; Write-Host '[uninstall] Removed Windows Scheduled Task: {name}' }}",
-            t = ps_single_quote(WIN_TASK_NAME),
-            name = WIN_TASK_NAME
-        );
-        if let Ok(out) = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                &ps,
-            ])
-            .output()
-        {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            if !stdout.trim().is_empty() {
-                print!("{stdout}");
-            }
-        }
-
-        if let Some(app_data) = std::env::var_os("APPDATA") {
-            let lnk = Path::new(&app_data)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs")
-                .join("Startup")
-                .join("AntigravityCustomTheme.lnk");
-            if lnk.is_file() && fs::remove_file(&lnk).is_ok() {
-                println!(
-                    "[uninstall] Removed Windows Startup shortcut: {}",
-                    lnk.display()
-                );
-            }
-        }
-        if paths.legacy_vbs.is_file() && fs::remove_file(&paths.legacy_vbs).is_ok() {
-            println!(
-                "[uninstall] Removed legacy helper script: {}",
-                paths.legacy_vbs.display()
-            );
-        }
-    }
-
+    windows_registration(paths, "uninstall", &resolve_daemon_exe(), "", false)?;
     #[cfg(target_os = "macos")]
     {
         use std::process::Command;
@@ -521,32 +764,145 @@ fn remove_autostart(paths: &AppPaths) {
             .join("Library")
             .join("LaunchAgents")
             .join(format!("{SERVICE_LABEL}.plist"));
-        let _ = Command::new("launchctl")
-            .args(["unload", &plist.to_string_lossy()])
-            .output();
-        if plist.is_file() && fs::remove_file(&plist).is_ok() {
-            println!("[uninstall] Removed LaunchAgent plist: {}", plist.display());
+        let root = xml_text(&paths.root.to_string_lossy());
+        if installed_registration(
+            paths,
+            "launchd",
+            &plist,
+            &[&format!("<string>{root}</string>")],
+            &format!("<string>{SERVICE_LABEL}</string>"),
+        )?
+        .is_some()
+        {
+            let loaded = Command::new("launchctl")
+                .args(["list", SERVICE_LABEL])
+                .output()?
+                .status
+                .success();
+            if loaded {
+                require_success(
+                    Command::new("launchctl").args(["unload", &plist.to_string_lossy()]),
+                    "launchctl unload",
+                )?;
+            }
+            fs::remove_file(plist)?;
         }
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::process::Command;
-        let _ = Command::new("systemctl")
-            .args(["--user", "disable", "--now", SYSTEMD_UNIT])
-            .output();
-        let xdg = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| {
-            format!("{}/.config", std::env::var("HOME").unwrap_or_default())
-        });
-        let unit = Path::new(&xdg)
-            .join("systemd")
-            .join("user")
-            .join(SYSTEMD_UNIT);
-        if unit.is_file() && fs::remove_file(&unit).is_ok() {
-            let _ = Command::new("systemctl")
-                .args(["--user", "daemon-reload"])
-                .output();
-            println!("[uninstall] Removed systemd user unit: {}", unit.display());
+        let unit = unit_path();
+        let root = systemd_working_directory(&paths.root)?;
+        let quoted_root = systemd_path(&paths.root)?;
+        let legacy_root = format!("WorkingDirectory={}", paths.root.display());
+        if installed_registration(
+            paths,
+            "systemd",
+            &unit,
+            &[
+                &format!("WorkingDirectory={root}"),
+                &format!("WorkingDirectory={quoted_root}"),
+                &legacy_root,
+            ],
+            "Description=Antigravity Custom Theme Rust Daemon",
+        )?
+        .is_some()
+        {
+            require_success(
+                Command::new("systemctl").args(["--user", "disable", "--now", SYSTEMD_UNIT]),
+                "systemctl disable --now",
+            )?;
+            fs::remove_file(unit)?;
+            require_success(
+                Command::new("systemctl").args(["--user", "daemon-reload"]),
+                "systemctl daemon-reload",
+            )?;
         }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn systemd_paths_keep_spaces_and_escape_specifiers() {
+        assert_eq!(
+            systemd_path(Path::new("/some path/theme%copy")).unwrap(),
+            r#""/some path/theme%%copy""#
+        );
+        assert!(systemd_path(Path::new("bad\npath")).is_err());
+        assert_eq!(
+            systemd_working_directory(Path::new("/some path/theme%copy")).unwrap(),
+            "/some path/theme%%copy"
+        );
+    }
+
+    #[test]
+    fn ownership_requires_both_root_and_project_marker() {
+        let location =
+            std::env::temp_dir().join(format!("agy-service-test-{}.unit", std::process::id()));
+        let own =
+            b"Description=Antigravity Custom Theme Rust Daemon\nWorkingDirectory=/fixture/root\n";
+        fs::write(&location, own).unwrap();
+        let owned = read_owned_registration(
+            &location,
+            &["WorkingDirectory=/fixture/root"],
+            "Description=Antigravity Custom Theme Rust Daemon",
+        )
+        .unwrap();
+        assert_eq!(owned.as_deref(), Some(own.as_slice()));
+        assert!(read_owned_registration(
+            &location,
+            &["WorkingDirectory=/fixture/root"],
+            "Description=Another app"
+        )
+        .is_err());
+        assert!(read_owned_registration(
+            &location,
+            &["WorkingDirectory=/different/root"],
+            "Description=Antigravity Custom Theme Rust Daemon"
+        )
+        .is_err());
+        fs::remove_file(location).unwrap();
+    }
+
+    #[test]
+    fn legacy_pid_is_not_daemon_identity() {
+        let root = std::env::temp_dir().join(format!("agy-legacy-pid-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let mut paths = AppPaths::discover(Some(&root));
+        paths.pid_file = root.join("daemon.pid");
+        fs::write(&paths.pid_file, std::process::id().to_string()).unwrap();
+        let actual = read_running_pid(&paths);
+        fs::remove_file(&paths.pid_file).unwrap();
+        fs::remove_dir(&root).unwrap();
+        assert_eq!(actual, None);
+    }
+
+    #[test]
+    fn recorded_service_contents_detect_argument_drift() {
+        let location =
+            std::env::temp_dir().join(format!("agy-manifest-drift-{}.unit", std::process::id()));
+        let original = b"ExecStart=/usr/bin/theme --root /fixture/root\n";
+        fs::write(&location, original).unwrap();
+        let manifest = NativeFileManifest::new("systemd", &location, original).unwrap();
+        assert_eq!(
+            manifest
+                .owned_bytes("systemd", &location)
+                .unwrap()
+                .as_deref(),
+            Some(original.as_slice())
+        );
+        fs::write(
+            &location,
+            b"ExecStart=/usr/bin/theme --root /fixture/root --watch-themes\n",
+        )
+        .unwrap();
+        assert!(manifest.owned_bytes("systemd", &location).is_err());
+        assert!(location.exists());
+        fs::remove_file(location).unwrap();
     }
 }

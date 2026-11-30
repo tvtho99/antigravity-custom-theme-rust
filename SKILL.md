@@ -32,7 +32,7 @@ Creates and applies custom glassmorphic themes (wallpapers, cohesive palettes, c
    - Add a new entry in `themes/themes.json` referencing `"assets/<filename>"`.
    - Never hardcode personal OS paths (`C:\Users\...`, `/Users/...`, `/home/...`) in JSON, JS, or scripts.
 4. **Compile payload (Native Rust — ~4 ms)**
-   - If binaries aren't built yet: `cargo build --release`
+   - If binaries aren't built yet: `cargo build --release --locked`
    - Compile payload: `./target/release/agy-theme build` (Windows: `.\target\release\agy-theme.exe build`)
    - List & validate themes: `./target/release/agy-theme themes`
 5. **Run / hot-reload daemon**
@@ -52,13 +52,6 @@ Creates and applies custom glassmorphic themes (wallpapers, cohesive palettes, c
 - **Split Browser Cutout:** Never paint opaque overlays over the right-side browser pane; keep `data-has-browser-hole` + `evenodd` `clip-path` behavior intact so embedded Chromium views stay sharp.
 - **No Personal Data Leakage:** Check modified files for absolute user paths or personal `theme_config.json` state before committing.
 
-## Troubleshooting: Theme Disappeared After Antigravity Update
+## Troubleshooting
 
-Antigravity v2.33.0+ no longer opens `DevToolsActivePort` by default when launched without `--remote-debugging-port=0`, and its auto-updater relaunches `Antigravity.exe --updated` directly (which can also reset shortcuts).
-
-- **Windows:**
-  1. Re-run `.\target\release\agy-theme.exe install` — it automatically patches `--remote-debugging-port=0` onto `Antigravity.lnk` shortcuts (Desktop, Start Menu, Startup, Taskbar).
-  2. **Quit Antigravity completely** (System Tray -> Quit, not just closing the window) and reopen from **Start Menu**.
-  3. If you launch from a **Taskbar pin**, unpin the old icon and re-pin it from the Start Menu `Antigravity` shortcut.
-- **macOS / Linux:**
-  - Launch Antigravity with `--remote-debugging-port=0` (`open -a Antigravity --args --remote-debugging-port=0` on macOS, or append `--remote-debugging-port=0` to `Exec=` in your `.desktop` launcher on Linux).
+Open a verified isolated Antigravity test profile and set the three CDP environment variables described in the README. Save the isolated profile using `agy-theme configure-session` for background startup. Run `agy-theme status` to see whether that session is configured and `agy-theme verify` to check an open app window. The installer leaves Antigravity shortcuts alone. If a previous release added a debugging flag, review the affected shortcut and remove that flag before reopening the normal profile.

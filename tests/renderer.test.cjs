@@ -1,0 +1,223 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(path.join(__dirname, '..', 'engine', 'core.js'), 'utf8');
+
+function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B': {} }, acceptImages = false) {
+  const values = new Map(Object.entries(local));
+  const writes = [];
+  const requests = [];
+  const confirmations = [];
+  const imageRequests = [];
+  const imageData = 'data:image/webp;base64,AAAA';
+  const style = { remove() {} };
+  const window = {
+    electronNative: {},
+    confirm: (prompt) => { confirmations.push(prompt); return acceptImages; },
+    __AGY_SCROLL_AC__: new AbortController(),
+    agySaveThemeConfig: (json) => requests.push(JSON.parse(json)),
+  };
+  const localStorage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => { writes.push(key); values.set(key, String(value)); },
+    removeItem: (key) => values.delete(key),
+  };
+  const prepared = source
+    .replace('/*__THEMES_PLACEHOLDER__*/{}', JSON.stringify(themes))
+    .replace('  window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;', '  return { THEMES, applyTheme, getState, persistThemeConfig, readQuotaCache, removeCustomTheme, importThemeConfig, remoteImageUrl, renderThemePanels };');
+  let controls = new Map();
+  const panel = {
+    set innerHTML(markup) {
+      for (const control of controls.values()) control.isConnected = false;
+      controls = new Map(Array.from(markup.matchAll(/id="([^"]+)"([^>]+)/g), ([, id, attributes]) => {
+        const handlers = new Map();
+        const control = {
+          isConnected: true, style: {}, checked: /\bchecked\b/.test(attributes), hidden: /\bhidden\b/.test(attributes),
+          focus() {},
+          addEventListener: (event, handler) => handlers.set(event, handler),
+          fire: (event) => handlers.get(event)({ target: control }),
+        };
+        return [id, control];
+      }));
+    },
+    querySelector: (selector) => controls.get(selector.slice(1)) ?? null,
+    querySelectorAll: () => [],
+  };
+  const document = {
+    getElementById: (id) => id === 'antigravity-custom-theme-active' ? style : controls.get(id) ?? null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => tag === 'canvas'
+      ? { getContext: () => ({ drawImage() {} }), toDataURL: () => imageData }
+      : { style: {} },
+    head: { appendChild() {} },
+  };
+  class TestImage {
+    naturalWidth = 1;
+    naturalHeight = 1;
+    set src(value) { this.onload(); }
+  }
+  const fetch = async (url) => {
+    imageRequests.push(url);
+    return new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/webp' } });
+  };
+  const api = vm.runInNewContext(prepared, {
+    agyInitialConfig: initial, window, localStorage, document, URL, Blob, AbortController, Image: TestImage, atob,
+    fetch, setTimeout: (callback, delay) => delay === 200 ? setTimeout(callback, delay) : 0, clearTimeout,
+  });
+  return { ...api, writes, requests, panel, style, confirmations, imageRequests, imageData };
+}
+
+test('invalid config cannot write browser storage or invoke the daemon', () => {
+  const ui = renderer();
+  assert.throws(() => ui.applyTheme({ dimming: 200, wpEnabled: true }), /dimming/);
+  assert.deepEqual(ui.writes, []);
+  assert.deepEqual(ui.requests, []);
+});
+
+test('legacy stored settings normalize and invalid values use sane defaults', () => {
+  const ui = renderer({ avatarSize: 42, dimming: '55' }, {
+    agy_theme_v3: 'Theme & B',
+    agy_glass_blur_v3: '8',
+    agy_wp_enabled_v3: 'false',
+    agy_auto_rotate_min_v1: '9000',
+  });
+  const st = ui.getState();
+  assert.equal(st.themeName, 'Theme & B');
+  assert.equal(st.glassBlur, 8);
+  assert.equal(st.wpEnabled, false);
+  assert.equal(st.avatarSize, 42);
+  assert.equal(st.dimming, 55);
+  assert.equal(st.autoRotateMin, 5);
+});
+
+test('consecutive local changes send a merged field-level patch', () => {
+  const ui = renderer();
+  ui.persistThemeConfig({ dimming: 60 }, true);
+  ui.persistThemeConfig({ avatarRadius: 25 }, false);
+  assert.deepEqual(ui.requests, [{ dimming: 60, avatarRadius: 25 }]);
+});
+
+test('malformed quota entries are rejected without breaking the HUD', () => {
+  const ui = renderer({}, { agy_quota_cache_v1: JSON.stringify({
+    syncedAt: Date.now(), plan: 'Pro',
+    groups: [{ fullLabel: 'Gemini Models', fiveHour: { pct: '90' } }],
+  }) });
+  assert.equal(ui.readQuotaCache(), null);
+});
+
+test('built-in presets keep order, wallpaper assets and CSS after validation', () => {
+  const themes = require('../themes/themes.json');
+  for (const preset of Object.values(themes)) {
+    for (const key of ['wallpaper', 'sticker', 'cornerSvg']) {
+      if (!preset[key]) continue;
+      const bytes = fs.readFileSync(path.join(__dirname, '..', 'themes', preset[key]));
+      preset[key] = key === 'wallpaper'
+        ? 'data:image/webp;base64,' + bytes.toString('base64')
+        : 'data:image/svg+xml,' + encodeURIComponent(bytes.toString('utf8'));
+    }
+  }
+  const ui = renderer({}, {}, themes);
+  assert.equal(Object.keys(ui.THEMES).length, 12);
+  assert.equal(Object.keys(ui.THEMES)[0], 'Itachi Blood Moon');
+  for (const [name, preset] of Object.entries(themes)) {
+    for (const key of ['primary', 'frameBg', 'overlayRgb', 'pureBg', 'wallpaper', 'sticker', 'cornerSvg']) {
+      if (preset[key]) assert.equal(ui.THEMES[name][key], preset[key], name + ' ' + key);
+    }
+  }
+});
+
+test('a removed renderer cannot emit a new persistence request', () => {
+  const ui = renderer();
+  ui.persistThemeConfig({ dimming: 60 }, true);
+  ui.removeCustomTheme();
+  ui.applyTheme({ dimming: 55 });
+  assert.deepEqual(ui.requests, [{ dimming: 60 }]);
+  assert.deepEqual(ui.writes, []);
+});
+
+test('remote imports require consent before sending a request', async () => {
+  const ui = renderer();
+  assert.equal(ui.remoteImageUrl('http://example.com/image.png'), null);
+  await assert.rejects(ui.importThemeConfig({ customWp: 'https://example.com/image.png' }), /not approved/);
+  assert.deepEqual(ui.requests, []);
+});
+
+test('valid quota entries remain available to the HUD', () => {
+  const quota = { syncedAt: Date.now(), plan: 'Pro', groups: [
+    { fullLabel: 'Gemini Models', fiveHour: { pct: 90, refreshAt: null } },
+  ] };
+  const ui = renderer({}, { agy_quota_cache_v1: JSON.stringify(quota) });
+  assert.equal(ui.readQuotaCache().groups[0].fiveHour.pct, 90);
+});
+
+test('AI Card is transparent by default and reset restores transparency', () => {
+  const ui = renderer({}, {}, { 'Theme A': { aiCardBg: '#123456' } });
+  ui.applyTheme({}, { initial: true, skipSave: true });
+  const agentSelector = /\[data-testid="agent-response"\]\s*\{\s*background: ([^;]+);/;
+  assert.equal(ui.style.textContent.match(agentSelector)[1], 'transparent !important');
+
+  ui.renderThemePanels(ui.panel);
+  const toggle = ui.panel.querySelector('#agy-ai-card-toggle');
+  assert.equal(toggle.checked, false);
+  toggle.checked = true;
+  toggle.fire('change');
+  assert.deepEqual(ui.requests.at(-1), { showAiCard: true });
+  assert.equal(ui.style.textContent.match(agentSelector)[1], '#123456 !important');
+
+  ui.panel.querySelector('#agy-reset-btn').fire('click');
+  assert.equal(ui.requests.at(-1).showAiCard, false);
+  assert.equal(ui.panel.querySelector('#agy-ai-card-toggle').checked, false);
+  assert.equal(ui.style.textContent.match(agentSelector)[1], 'transparent !important');
+});
+
+test('AI Card round-trips normalized config', async () => {
+  const ui = renderer({ showAiCard: 'false' }, { agy_ai_card_v1: 'true' });
+  assert.equal(ui.getState().showAiCard, true);
+  assert.deepEqual({ ...await ui.importThemeConfig({ showAiCard: 'false' }) }, { showAiCard: false });
+  assert.throws(() => ui.applyTheme({ showAiCard: 'true' }), /showAiCard/);
+});
+
+test('a selected remote preset can restore its image after reload with consent', async () => {
+  const url = 'https://example.com/wallpaper.webp';
+  const initial = { themeName: 'Theme B' };
+  const ui = renderer(initial, {}, { 'Theme A': {}, 'Theme B': { wallpaper: url } }, true);
+  ui.renderThemePanels(ui.panel);
+  assert.deepEqual(ui.imageRequests, []);
+  assert.equal(ui.THEMES['Theme B'].wallpaper, undefined);
+  const restore = ui.panel.querySelector('#agy-restore-preset-images');
+  assert.equal(restore.hidden, false);
+  await restore.fire('click');
+  assert.equal(ui.THEMES['Theme B'].wallpaper, ui.imageData);
+  assert.deepEqual(ui.confirmations, ['Load theme image from example.com?']);
+  assert.deepEqual(ui.imageRequests, [url]);
+  assert.deepEqual(ui.requests, []);
+  assert.equal(ui.panel.querySelector('#agy-restore-preset-images').hidden, true);
+});
+
+test('legacy saved images require consent and persist only raster data', async () => {
+  const url = 'https://example.com/avatar.webp';
+  const initial = { agentAvatar: url, dimming: 47 };
+  const denied = renderer(initial);
+  denied.renderThemePanels(denied.panel);
+  await denied.panel.querySelector('#agy-restore-saved-images').fire('click');
+  assert.deepEqual(denied.imageRequests, []);
+  assert.deepEqual(denied.requests, []);
+
+  const ui = renderer(initial, {}, undefined, true);
+  ui.applyTheme({}, { initial: true, skipSave: true });
+  ui.renderThemePanels(ui.panel);
+  assert.equal(ui.getState().dimming, 47);
+  assert.equal(ui.getState().agentAvatar, '');
+  assert.deepEqual(ui.imageRequests, []);
+  const restore = ui.panel.querySelector('#agy-restore-saved-images');
+  assert.equal(restore.hidden, false);
+  await restore.fire('click');
+  assert.deepEqual(ui.imageRequests, [url]);
+  assert.deepEqual(ui.requests, [{ agentAvatar: ui.imageData }]);
+  assert.equal(ui.getState().agentAvatar, ui.imageData);
+  assert.equal(ui.panel.querySelector('#agy-restore-saved-images').hidden, true);
+});

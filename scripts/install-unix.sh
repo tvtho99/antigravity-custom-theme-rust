@@ -12,7 +12,7 @@ if [ ! -x "$CLI_BIN" ] || [ ! -x "$DAEMON_BIN" ]; then
         exit 1
     fi
     echo "[install-unix] Building Rust release binaries..."
-    (cd "$REPO_ROOT" && cargo build --release)
+    (cd "$REPO_ROOT" && cargo build --release --locked)
 fi
 
 cmd="${1:-install}"

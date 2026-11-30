@@ -1,9 +1,10 @@
-use crate::paths::read_port_info;
-use crate::ws::{WsClient, WsEvent};
+use crate::paths::{read_verified_session, AppPaths, VerifiedSession};
+use crate::ws::{parse_ws_url, DeadlineIo, WsClient, WsEvent};
 use crate::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -40,10 +41,10 @@ pub const INSPECT_EXPR: &str = r#"(() => {
     const shellBackdrop = shellEl ? (getComputedStyle(shellEl).backdropFilter || 'none') : 'none';
     const hasLiveBlurRule = /blur\(/i.test(shellBackdrop) || liveBlurScrollers.length > 0;
     return {
-        url: location.href,
+        url: window.location.origin,
         viewport: { width: window.innerWidth, height: window.innerHeight },
         themeActive: Boolean(styleEl),
-        activeTheme: localStorage.getItem('agy_theme_v3') || null,
+        activeTheme: localStorage.getItem('agy_theme_v3')?.slice(0, 128) || null,
         shellFound: Boolean(shellEl),
         shellBgImagePresent: shellEl ? getComputedStyle(shellEl).backgroundImage !== 'none' : false,
         hasBrowserHole: document.body.dataset.hasBrowserHole || null,
@@ -60,137 +61,166 @@ pub const INSPECT_EXPR: &str = r#"(() => {
 })()"#;
 
 pub const REMOVE_THEME_EXPR: &str =
-    "window.__ANTIGRAVITY_REMOVE_CUSTOM_THEME__ && window.__ANTIGRAVITY_REMOVE_CUSTOM_THEME__();";
+    "(() => { if (typeof window.__ANTIGRAVITY_REMOVE_CUSTOM_THEME__ !== 'function') return false; window.__ANTIGRAVITY_REMOVE_CUSTOM_THEME__(); return true; })()";
 
-/// Zero-dependency HTTP/1.1 GET for local CDP endpoints (`http://127.0.0.1:<port>/json`).
-/// Reads exact `Content-Length` (or chunked terminator) immediately because Chromium's
-/// DevTools HTTP server ignores `Connection: close` and keeps sockets alive.
+const MAX_DISCOVERY_BYTES: usize = 1024 * 1024;
+const MAX_HTTP_FRAMING: usize = 32 * 1024;
+
+/// Fetches local CDP discovery with a size cap and an end-to-end deadline.
 pub fn fetch_targets(port: u16, timeout: Duration) -> Result<Vec<CdpTarget>> {
-    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
-    let _ = stream.set_nodelay(true);
-
-    let req = format!(
-        "GET /json HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(req.as_bytes())?;
-
-    let mut raw = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp)?;
-        if n == 0 {
-            return Err("CDP /json closed before HTTP headers completed".into());
-        }
-        raw.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        if raw.len() > 64 * 1024 {
-            return Err("CDP /json HTTP response headers too large".into());
-        }
-    };
-
-    let headers = String::from_utf8_lossy(&raw[..header_end]).into_owned();
-    let status_line = headers.lines().next().unwrap_or("");
-    if !status_line.contains(" 200") {
-        return Err(format!("CDP /json returned non-200 status: {status_line}").into());
-    }
-
-    let content_length: Option<usize> = headers.lines().find_map(|line| {
-        let (k, v) = line.split_once(':')?;
-        if k.trim().eq_ignore_ascii_case("content-length") {
-            v.trim().parse::<usize>().ok()
-        } else {
-            None
-        }
-    });
-
-    let is_chunked = headers.lines().any(|line| {
-        let lower = line.to_ascii_lowercase();
-        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
-    });
-
-    let body_start = header_end + 4;
-    let body_bytes = if let Some(expected_len) = content_length {
-        let mut body = Vec::with_capacity(expected_len);
-        let already = &raw[body_start..];
-        let take = already.len().min(expected_len);
-        body.extend_from_slice(&already[..take]);
-        if body.len() < expected_len {
-            let cur = body.len();
-            body.resize(expected_len, 0);
-            stream.read_exact(&mut body[cur..])?;
-        }
-        body
-    } else if is_chunked {
-        let mut chunk_buf = raw[body_start..].to_vec();
-        while !chunk_buf.windows(5).any(|w| w == b"0\r\n\r\n") {
-            let n = stream.read(&mut tmp)?;
-            if n == 0 {
-                break;
-            }
-            chunk_buf.extend_from_slice(&tmp[..n]);
-        }
-        decode_chunked(&chunk_buf)?
-    } else {
-        let mut body = raw[body_start..].to_vec();
-        let _ = stream.read_to_end(&mut body);
-        body
-    };
-
-    let targets: Vec<CdpTarget> = serde_json::from_slice(&body_bytes)?;
-    Ok(targets)
+    fetch_targets_checked(port, timeout, |_| Ok(()))
 }
 
-fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len());
+pub fn fetch_targets_checked(
+    port: u16,
+    timeout: Duration,
+    verify_peer: impl FnOnce(&TcpStream) -> Result<()>,
+) -> Result<Vec<CdpTarget>> {
+    let bytes = fetch_http_reply(port, "/json", timeout, verify_peer)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn fetch_http_reply(
+    port: u16,
+    route: &str,
+    timeout: Duration,
+    verify_peer: impl FnOnce(&TcpStream) -> Result<()>,
+) -> Result<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let mut socket = TcpStream::connect_timeout(&addr, timeout)?;
+    verify_peer(&socket)?;
+    let _ = socket.set_nodelay(true);
+    let mut io = DeadlineIo::new(&mut socket, deadline);
+    write!(io, "GET {route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n")?;
+    let mut reader = BufReader::new(io);
+    let mut remaining = MAX_HTTP_FRAMING;
+    let status = read_http_line(&mut reader, &mut remaining)?;
+    let mut words = status.split_ascii_whitespace();
+    if !matches!(words.next(), Some("HTTP/1.0" | "HTTP/1.1")) || words.next() != Some("200") {
+        return Err("Unexpected CDP HTTP response status".into());
+    }
+
+    let mut length = None;
+    let mut chunked = false;
     loop {
-        let crlf = data
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .ok_or("Invalid chunked encoding: missing chunk size CRLF")?;
-        let size_str = std::str::from_utf8(&data[..crlf])?
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let chunk_len = usize::from_str_radix(size_str, 16)?;
-        data = &data[crlf + 2..];
-        if chunk_len == 0 {
+        let line = read_http_line(&mut reader, &mut remaining)?;
+        if line.is_empty() {
             break;
         }
-        if data.len() < chunk_len + 2 {
-            return Err("Invalid chunked encoding: truncated chunk".into());
+        let (name, value) = line.split_once(':').ok_or("Invalid CDP HTTP header")?;
+        if name.eq_ignore_ascii_case("content-length") {
+            let value = value.trim().parse::<usize>()?;
+            if length.replace(value).is_some() || value > MAX_DISCOVERY_BYTES {
+                return Err("Invalid CDP HTTP content length".into());
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
+                return Err("Unsupported CDP HTTP transfer encoding".into());
+            }
+            chunked = true;
         }
-        out.extend_from_slice(&data[..chunk_len]);
-        data = &data[chunk_len + 2..];
     }
-    Ok(out)
+
+    let body = match (length, chunked) {
+        (Some(_), true) => return Err("Conflicting CDP HTTP framing".into()),
+        (Some(length), false) => {
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body)?;
+            body
+        }
+        (None, true) => read_chunked(&mut reader)?,
+        (None, false) => {
+            let mut body = Vec::new();
+            reader
+                .take((MAX_DISCOVERY_BYTES + 1) as u64)
+                .read_to_end(&mut body)?;
+            if body.len() > MAX_DISCOVERY_BYTES {
+                return Err("CDP HTTP response exceeds 1 MiB".into());
+            }
+            body
+        }
+    };
+    Ok(body)
 }
 
-pub fn filter_antigravity_pages(targets: Vec<CdpTarget>) -> Vec<CdpTarget> {
+fn read_http_line(reader: &mut impl BufRead, remaining: &mut usize) -> Result<String> {
+    let mut line = Vec::new();
+    let read = reader
+        .take(*remaining as u64)
+        .read_until(b'\n', &mut line)?;
+    *remaining -= read;
+    if !line.ends_with(b"\r\n") {
+        return Err("Incomplete or oversized CDP HTTP framing".into());
+    }
+    line.truncate(read - 2);
+    Ok(String::from_utf8(line)?)
+}
+
+fn read_chunked(reader: &mut impl BufRead) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    let mut remaining = MAX_HTTP_FRAMING;
+    loop {
+        let line = read_http_line(reader, &mut remaining)?;
+        let size = line.split(';').next().unwrap_or("").trim();
+        let length = usize::from_str_radix(size, 16)?;
+        if length == 0 {
+            while !read_http_line(reader, &mut remaining)?.is_empty() {}
+            return Ok(body);
+        }
+        let start = body.len();
+        let end = start
+            .checked_add(length)
+            .filter(|end| *end <= MAX_DISCOVERY_BYTES)
+            .ok_or("CDP HTTP response exceeds 1 MiB")?;
+        body.resize(end, 0);
+        reader.read_exact(&mut body[start..])?;
+        let mut end_of_chunk = [0; 2];
+        reader.read_exact(&mut end_of_chunk)?;
+        if end_of_chunk != *b"\r\n" {
+            return Err("Invalid CDP HTTP chunk terminator".into());
+        }
+    }
+}
+
+pub fn filter_session_pages(
+    targets: Vec<CdpTarget>,
+    expected_port: u16,
+    is_app_url: impl Fn(&str) -> bool,
+) -> Vec<CdpTarget> {
+    let mut ids = HashSet::new();
     targets
         .into_iter()
-        .filter(|t| {
-            if t.target_type != "page" || t.web_socket_debugger_url.is_empty() {
-                return false;
-            }
-            if t.url.starts_with("devtools://")
-                || t.url.starts_with("chrome-extension://")
-                || t.url.starts_with("data:")
+        .filter(|target| {
+            if target.target_type != "page"
+                || target.id.is_empty()
+                || target.id.len() > 128
+                || !target
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                || !is_app_url(&target.url)
             {
                 return false;
             }
-            // Antigravity's Electron UI runs on https://127.0.0.1:<port>/... (or workbench/launchpad).
-            // Never attach to user dev servers (e.g. http://127.0.0.1:3000/) inside the split browser!
-            t.url.starts_with("https://127.0.0.1:")
-                || t.url.contains("workbench")
-                || t.url.contains("launchpad")
+            let Ok((address, path)) = parse_ws_url(&target.web_socket_debugger_url) else {
+                return false;
+            };
+            address.port() == expected_port
+                && path.strip_prefix("/devtools/page/") == Some(target.id.as_str())
+                && ids.insert(target.id.clone())
         })
+        .take(64)
         .collect()
+}
+
+pub fn connect_ws_checked(
+    ws_url: &str,
+    expected_port: u16,
+    read_timeout: Duration,
+    verify_peer: impl FnOnce(&TcpStream) -> Result<()>,
+) -> Result<WsClient> {
+    WsClient::connect_checked(ws_url, Some(expected_port), read_timeout, verify_peer)
 }
 
 pub fn connect_ws(ws_url: &str, read_timeout: Duration) -> Result<WsClient> {
@@ -205,6 +235,16 @@ pub fn evaluate_once(
     timeout: Duration,
 ) -> Result<Value> {
     let mut ws = connect_ws(ws_url, Duration::from_millis(250))?;
+    evaluate_on(&mut ws, expression, return_by_value, await_promise, timeout)
+}
+
+fn evaluate_on(
+    ws: &mut WsClient,
+    expression: &str,
+    return_by_value: bool,
+    await_promise: bool,
+    timeout: Duration,
+) -> Result<Value> {
     let payload = json!({
         "id": 1,
         "method": "Runtime.evaluate",
@@ -214,28 +254,20 @@ pub fn evaluate_once(
             "awaitPromise": await_promise,
         }
     });
-    ws.send_text(&payload.to_string())?;
-
     let deadline = Instant::now() + timeout;
+    ws.send_text_until(&payload.to_string(), deadline)?;
     while Instant::now() < deadline {
-        match ws.read_event()? {
+        match ws.read_event_until(deadline)? {
             WsEvent::Text(txt) => {
                 if let Ok(msg) = serde_json::from_str::<Value>(&txt) {
                     if msg.get("id").and_then(Value::as_u64) == Some(1) {
                         ws.close();
                         if let Some(err) = msg.get("error") {
-                            let err_msg = err
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("CDP error");
-                            return Err(err_msg.into());
+                            let code = err.get("code").and_then(Value::as_i64).unwrap_or_default();
+                            return Err(format!("CDP evaluation rejected (code {code})").into());
                         }
-                        if let Some(ex) = msg.pointer("/result/exceptionDetails") {
-                            let text = ex
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Runtime exception");
-                            return Err(text.into());
+                        if msg.pointer("/result/exceptionDetails").is_some() {
+                            return Err("CDP runtime exception".into());
                         }
                         return Ok(msg
                             .pointer("/result/result/value")
@@ -245,7 +277,7 @@ pub fn evaluate_once(
                 }
             }
             WsEvent::Ping(data) => {
-                let _ = ws.send_pong(&data);
+                ws.send_pong_until(&data, deadline)?;
             }
             WsEvent::Close => break,
             WsEvent::Timeout | WsEvent::Binary(_) | WsEvent::Pong(_) => continue,
@@ -256,36 +288,112 @@ pub fn evaluate_once(
     Err("CDP evaluation timeout".into())
 }
 
-pub fn verify_live() -> Result<VerifyOutcome> {
-    let info = read_port_info().ok_or_else(|| {
-        format!(
-            "DevToolsActivePort not found at: {}",
-            crate::paths::resolve_port_file().display()
-        )
+pub(crate) fn discover_session_pages(
+    session: &VerifiedSession,
+    timeout: Duration,
+) -> Result<Vec<CdpTarget>> {
+    let deadline = Instant::now() + timeout;
+    let mut browser_pid = None;
+    let version = fetch_http_reply(session.port, "/json/version", timeout, |stream| {
+        browser_pid = Some(session.peer_pid(stream)?);
+        Ok(())
     })?;
+    let details: Value = serde_json::from_slice(&version)?;
+    let browser_endpoint = details
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .ok_or("CDP did not report a browser endpoint")?;
+    check_browser_endpoint(browser_endpoint, session.port, &session.token)?;
+    let browser_pid = browser_pid.ok_or("CDP browser process was not identified")?;
+    session.pin_browser(browser_pid)?;
 
-    let targets = fetch_targets(info.port, Duration::from_millis(2500))?;
-    let pages = filter_antigravity_pages(targets);
+    let timeout = time_remaining(deadline)?;
+    let targets =
+        fetch_targets_checked(session.port, timeout, |stream| session.verify_peer(stream))?;
+    if let Some(language_server) = session.language_server() {
+        let candidates = filter_session_pages(targets, session.port, |url| {
+            managed_origin_candidate(url).is_some()
+        });
+        let mut probed = HashSet::new();
+        let mut admitted_origin = None;
+        for (port, origin) in candidates
+            .iter()
+            .filter_map(|page| managed_origin_candidate(&page.url))
+        {
+            if !probed.insert(port) {
+                continue;
+            }
+            let timeout = time_remaining(deadline)?.min(Duration::from_millis(200));
+            let address: SocketAddr = ([127, 0, 0, 1], port).into();
+            let Ok(stream) = TcpStream::connect_timeout(&address, timeout) else {
+                continue;
+            };
+            let Ok(peer) = crate::cdp_peer::verify_peer(&stream, port, language_server) else {
+                continue;
+            };
+            if crate::cdp_peer::is_descendant_process(peer, browser_pid)
+                && admitted_origin.replace(origin).is_some()
+            {
+                return Err("More than one verified Antigravity UI origin was found".into());
+            }
+        }
+        let Some(origin) = admitted_origin else {
+            return Ok(Vec::new());
+        };
+        time_remaining(deadline)?;
+        session.pin_managed_origin(origin.into())?;
+        return Ok(candidates
+            .into_iter()
+            .filter(|page| session.allows_url(&page.url))
+            .collect());
+    }
+    Ok(filter_session_pages(targets, session.port, |url| {
+        session.allows_url(url)
+    }))
+}
+
+fn time_remaining(deadline: Instant) -> Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| "CDP discovery deadline exceeded".into())
+}
+
+fn managed_origin_candidate(url: &str) -> Option<(u16, &str)> {
+    const ORIGIN_PREFIX: &str = "https://127.0.0.1:";
+    let address = url.strip_prefix(ORIGIN_PREFIX)?.split('/').next()?;
+    if address.starts_with('0') || !address.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let port = address.parse::<u16>().ok()?;
+    Some((port, &url[..ORIGIN_PREFIX.len() + address.len()]))
+}
+
+fn check_browser_endpoint(endpoint: &str, port: u16, token: &str) -> Result<()> {
+    let (address, path) = parse_ws_url(endpoint)?;
+    if address.port() != port || path != token {
+        return Err("CDP browser identifier does not match the isolated profile".into());
+    }
+    Ok(())
+}
+
+pub fn verify_live() -> Result<VerifyOutcome> {
+    verify_live_at(&AppPaths::discover(None))
+}
+
+pub fn verify_live_at(paths: &AppPaths) -> Result<VerifyOutcome> {
+    let session = read_verified_session(paths)?
+        .ok_or("No configured isolated Antigravity session is ready")?;
+    let pages = discover_session_pages(&session, Duration::from_millis(2500))?;
     if pages.is_empty() {
-        return Err(format!(
-            "No Antigravity CDP page targets found on port {}.",
-            info.port
-        )
-        .into());
+        return Err("No verified Antigravity CDP pages".into());
     }
 
     let mut results = Vec::with_capacity(pages.len());
     let mut themed_count = 0usize;
     let mut has_live_blur = false;
-
     for page in &pages {
-        let mut report = evaluate_once(
-            &page.web_socket_debugger_url,
-            INSPECT_EXPR,
-            true,
-            true,
-            Duration::from_secs(4),
-        )?;
+        let report = evaluate_verified(&session, page, INSPECT_EXPR, Duration::from_secs(4))?;
         let active = report
             .get("themeActive")
             .and_then(Value::as_bool)
@@ -296,19 +404,12 @@ pub fn verify_live() -> Result<VerifyOutcome> {
             .unwrap_or(false);
         if active {
             themed_count += 1;
-            if live_blur {
-                has_live_blur = true;
-            }
-        }
-        if let Some(obj) = report.as_object_mut() {
-            obj.insert("id".into(), Value::String(page.id.clone()));
-            obj.insert("title".into(), Value::String(page.title.clone()));
+            has_live_blur |= live_blur;
         }
         results.push(report);
     }
-
     Ok(VerifyOutcome {
-        port: info.port,
+        port: session.port,
         total_count: pages.len(),
         themed_count,
         has_live_blur,
@@ -317,24 +418,91 @@ pub fn verify_live() -> Result<VerifyOutcome> {
 }
 
 pub fn cleanup_open_pages() -> Result<usize> {
-    let Some(info) = read_port_info() else {
+    cleanup_open_pages_at(&AppPaths::discover(None))
+}
+
+pub(crate) fn cleanup_open_pages_at(paths: &AppPaths) -> Result<usize> {
+    let Some(session) = read_verified_session(paths)? else {
         return Ok(0);
     };
-    let targets = fetch_targets(info.port, Duration::from_millis(2000))?;
-    let pages = filter_antigravity_pages(targets);
-    let mut cleared = 0usize;
+    let pages = discover_session_pages(&session, Duration::from_millis(2000))?;
+    let mut cleared = 0;
+    let mut failed = 0;
     for page in pages {
-        if evaluate_once(
-            &page.web_socket_debugger_url,
+        match evaluate_verified(
+            &session,
+            &page,
             REMOVE_THEME_EXPR,
-            false,
-            false,
             Duration::from_millis(2500),
-        )
-        .is_ok()
-        {
-            cleared += 1;
+        ) {
+            Ok(Value::Bool(true)) => cleared += 1,
+            Ok(Value::Bool(false)) => {}
+            _ => failed += 1,
         }
     }
+    if failed > 0 {
+        return Err(
+            format!("Theme cleared from {cleared} windows, cleanup failed in {failed}").into(),
+        );
+    }
     Ok(cleared)
+}
+
+fn evaluate_verified(
+    session: &VerifiedSession,
+    page: &CdpTarget,
+    expression: &str,
+    timeout: Duration,
+) -> Result<Value> {
+    let mut socket = connect_ws_checked(
+        &page.web_socket_debugger_url,
+        session.port,
+        Duration::from_millis(250),
+        |stream| session.verify_peer(stream),
+    )?;
+    let expected_url = serde_json::to_string(&page.url)?;
+    let expression = format!(
+        "(() => {{ if (window !== window.top || window.location.href !== {expected_url}) return null; return ({expression}); }})()"
+    );
+    let result = evaluate_on(&mut socket, &expression, true, true, timeout)?;
+    if result.is_null() {
+        return Err("Antigravity page navigated before the operation".into());
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_exact_packaged_loopback_origin_candidates() {
+        assert_eq!(
+            managed_origin_candidate("https://127.0.0.1:4021/project"),
+            Some((4021, "https://127.0.0.1:4021"))
+        );
+        for wrong in [
+            "http://127.0.0.1:4021/",
+            "https://localhost:4021/",
+            "https://127.0.0.1:04021/",
+            "https://127.0.0.1:0/",
+            "https://127.0.0.1:4021?view=1",
+        ] {
+            assert!(managed_origin_candidate(wrong).is_none());
+        }
+    }
+
+    #[test]
+    fn browser_endpoint_must_identify_the_selected_profile() {
+        let token = "/devtools/browser/X";
+        for endpoint in [
+            "ws://127.0.0.1:9223/devtools/browser/X",
+            "ws://127.0.0.1:9222/devtools/browser/Y",
+        ] {
+            assert!(check_browser_endpoint(endpoint, 9222, token).is_err());
+        }
+        assert!(
+            check_browser_endpoint("ws://127.0.0.1:9222/devtools/browser/X", 9222, token).is_ok()
+        );
+    }
 }

@@ -25,7 +25,7 @@
 | `sidebarBlur` | string | Optional | Passed only to offscreen pre-baked texture sampler (`syncPrebakedGlass`) — never applied as live CSS `backdrop-filter` |
 | `sidebarHoverBg` | rgba string | Yes | Hover highlight on sidebar conversation rows |
 | `sidebarEnhanceText` | boolean | Optional | Adds crisp text-shadow contrast boost on bright/detailed wallpapers |
-| `aiCardBg` | rgba string | Yes | Scrim over AI response cards & markdown panels |
+| `aiCardBg` | rgba string | Yes | Scrim for markdown panels and AI responses when `showAiCard` is enabled |
 | `aiCardBorder` | rgba string | Yes | Border tint for AI response cards |
 | `headerBg` | rgba string | Yes | Top bar tint matching the L-shaped unified glass frame |
 | `headerBlur` | string | Optional | Pre-bake blur hint for top header glass |
@@ -63,4 +63,5 @@ When compiling `dist/theme_payload.js` using the pure-Rust compiler:
 - **Root Shell:** `.agy-shell` receives wallpaper/pureBg framing with `data-agy-hole-active="1"` + `clip-path: polygon(evenodd, ...)` whenever Antigravity opens the split embedded browser (`body[data-has-browser-hole="true"]`).
 - **Pre-baked Glass:** Offscreen canvas generates blurred sidebar/header strips (debounced + LRU-capped at 4 entries) only when theme/wallpaper/dimensions change, avoiding per-frame `backdrop-filter: blur(...)` scroll jank.
 - **Composer Top Strip Pills:** `[data-testid="project-selector-trigger"]`, `[aria-label="Select Environment"]`, `[data-testid="branch-pill-trigger"]` are given adaptive frosted badges for contrast over bright or dark wallpapers.
+- **AI Card:** The boolean config field `showAiCard` defaults to `false`. The AI Card toggle in Theme Studio controls the response background and is included in JSON import and export.
 - **Settings Entry & Persistence:** Sidebar trigger `#agy-custom-theme-sidebar-btn` opens the live customizer modal; choices persist across restarts via debounced CDP binding `agySaveThemeConfig` -> `theme_config.json` and delta-sync cleanly across open windows.

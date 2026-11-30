@@ -1,21 +1,25 @@
-use crate::builder::{build_payload, BuildOptions, DEFAULT_MAX_DIM};
-use crate::cdp::{connect_ws, fetch_targets, filter_antigravity_pages, CdpTarget};
-use crate::config::{append_log, read_config, save_config_merge};
-use crate::paths::{read_port_info, resolve_port_file, AppPaths};
-use crate::sys::{is_pid_alive, register_shutdown_flag, trim_working_set};
+use crate::builder::{
+    build_payload, read_bounded_file, BuildOptions, DEFAULT_MAX_DIM, MAX_PAYLOAD_BYTES,
+};
+use crate::cdp::{connect_ws_checked, discover_session_pages, CdpTarget, REMOVE_THEME_EXPR};
+use crate::config::{append_log, load_config, parse_config_patch, save_config_merge};
+use crate::daemon_control::DaemonLease;
+use crate::paths::{read_verified_session, AppPaths, VerifiedSession};
+use crate::sys::{register_shutdown_flag, trim_working_set};
 use crate::ws::{WsClient, WsEvent};
 use crate::Result;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+const MAX_SESSIONS: usize = 64;
+const INSTALL_ENGINE: &str = "agySaveThemeConfig";
 
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
@@ -24,399 +28,436 @@ pub struct DaemonOptions {
     pub watch_themes: bool,
 }
 
-enum SessionCmd {
-    Reinject,
-    SyncConfig(String),
-    Close,
+#[derive(Default)]
+struct Pending {
+    reinject: bool,
+    close: bool,
+    patch: Map<String, Value>,
 }
 
-type SessionMap = Arc<Mutex<HashMap<String, Sender<SessionCmd>>>>;
+type SessionMap = Arc<Mutex<HashMap<String, Arc<Mutex<Pending>>>>>;
 
-struct PidGuard {
-    pid_file: std::path::PathBuf,
-    pid: u32,
-}
-
-impl Drop for PidGuard {
-    fn drop(&mut self) {
-        if let Ok(raw) = fs::read_to_string(&self.pid_file) {
-            if raw.trim().parse::<u32>().ok() == Some(self.pid) {
-                let _ = fs::remove_file(&self.pid_file);
-            }
-        }
+fn queue_config_patch(sessions: &SessionMap, patch: &Map<String, Value>) {
+    for queue in sessions.lock().unwrap().values() {
+        queue.lock().unwrap().patch.extend(patch.clone());
     }
 }
 
-fn acquire_pid_lock(paths: &AppPaths, echo_stdout: bool) -> Result<Option<PidGuard>> {
-    let my_pid = std::process::id();
-    if let Ok(raw) = fs::read_to_string(&paths.pid_file) {
-        if let Ok(existing_pid) = raw.trim().parse::<u32>() {
-            if existing_pid != 0 && existing_pid != my_pid && is_pid_alive(existing_pid) {
-                append_log(
-                    &paths.log_file,
-                    &format!(
-                        "Another daemon instance is already running (PID {existing_pid}). Exiting."
-                    ),
-                    echo_stdout,
-                );
-                return Ok(None);
-            }
-        }
+struct ExecutionContext {
+    id: u64,
+    unique_id: String,
+    origin: String,
+}
+
+fn matching_top_context(
+    context: &Value,
+    top_frame: Option<&str>,
+    allowed_origin: impl FnOnce(&str) -> bool,
+) -> Option<ExecutionContext> {
+    let aux = &context["auxData"];
+    if aux["isDefault"].as_bool() != Some(true) || aux["frameId"].as_str()? != top_frame? {
+        return None;
     }
-    fs::write(&paths.pid_file, my_pid.to_string())?;
-    Ok(Some(PidGuard {
-        pid_file: paths.pid_file.clone(),
-        pid: my_pid,
-    }))
+    let origin = context["origin"].as_str()?;
+    allowed_origin(origin).then_some(ExecutionContext {
+        id: context["id"].as_u64()?,
+        unique_id: context["uniqueId"].as_str()?.into(),
+        origin: origin.into(),
+    })
 }
 
 fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
-    Some((modified, meta.len()))
+    Some((meta.modified().ok()?, meta.len()))
 }
 
-/// Reads config + dist/theme_payload.js on-demand so large wallpaper strings are never held in idle RAM.
-fn build_injected_source(paths: &AppPaths, missing_logged: &AtomicBool, echo_stdout: bool) -> Option<String> {
-    if !paths.payload_js.is_file() {
-        if !missing_logged.swap(true, Ordering::Relaxed) {
-            append_log(
-                &paths.log_file,
-                &format!(
-                    "Payload not built yet ({}). Run: agy-theme build",
-                    paths.payload_js.display()
-                ),
-                echo_stdout,
-            );
-        }
-        return None;
-    }
-    missing_logged.store(false, Ordering::Relaxed);
+fn send(ws: &mut WsClient, next: &mut u64, method: &str, params: Value) -> Result<u64> {
+    let id = *next;
+    *next += 1;
+    ws.send_text(&json!({ "id": id, "method": method, "params": params }).to_string())?;
+    Ok(id)
+}
 
-    let cfg = read_config(&paths.config_json);
-    let cfg_json = serde_json::to_string(&Value::Object(cfg)).unwrap_or_else(|_| "{}".into());
-    let payload_code = match fs::read_to_string(&paths.payload_js) {
-        Ok(s) => s,
-        Err(e) => {
-            append_log(
-                &paths.log_file,
-                &format!("Failed reading payload: {e}"),
-                echo_stdout,
-            );
-            return None;
-        }
-    };
+fn call(
+    ws: &mut WsClient,
+    next: &mut u64,
+    context: &ExecutionContext,
+    body: &str,
+    argument: Value,
+) -> Result<u64> {
+    let function = format!(
+        "async function(origin, value) {{ if (window !== window.top || location.origin !== origin) return false; {body} }}"
+    );
+    send(
+        ws,
+        next,
+        "Runtime.callFunctionOn",
+        json!({
+            "uniqueContextId": context.unique_id,
+            "functionDeclaration": function,
+            "arguments": [{"value": context.origin}, {"value": argument}],
+            "returnByValue": true,
+            "awaitPromise": true
+        }),
+    )
+}
 
-    let mut out = String::with_capacity(cfg_json.len() + payload_code.len() + 40);
-    out.push_str("window.__AGY_INITIAL_CONFIG__ = ");
-    out.push_str(&cfg_json);
-    out.push_str(";\n");
-    out.push_str(&payload_code);
-    Some(out)
+fn compile_theme(
+    ws: &mut WsClient,
+    next: &mut u64,
+    context: &ExecutionContext,
+    paths: &AppPaths,
+) -> Result<u64> {
+    let payload = String::from_utf8(read_bounded_file(&paths.payload_js, MAX_PAYLOAD_BYTES)?)?;
+    let body = format!(
+        "(async function(origin, value) {{ if(window !== window.top || location.origin !== origin) return false; if (document.readyState === 'loading') await new Promise(resolve => window.addEventListener('DOMContentLoaded', resolve, {{once: true}})); if (location.origin !== origin) return false; const agyInitialConfig = value; {payload}\n return Boolean(document.getElementById('antigravity-custom-theme-active')); }})"
+    );
+    send(
+        ws,
+        next,
+        "Runtime.evaluate",
+        json!({
+            "uniqueContextId": context.unique_id,
+            "expression": body,
+            "returnByValue": false,
+            "allowUnsafeEvalBlockedByCSP": false
+        }),
+    )
 }
 
 fn spawn_session(
-    target: CdpTarget,
+    page: CdpTarget,
+    session: Arc<VerifiedSession>,
     paths: Arc<AppPaths>,
     sessions: SessionMap,
-    missing_logged: Arc<AtomicBool>,
-    echo_stdout: bool,
+    commit_gate: Arc<Mutex<()>>,
+    echo: bool,
 ) {
-    let (tx, rx) = mpsc::channel::<SessionCmd>();
-    let target_id = target.id.clone();
-
-    {
-        let mut map = sessions.lock().unwrap();
-        if map.contains_key(&target_id) {
-            return;
-        }
-        map.insert(target_id.clone(), tx);
+    let pending = Arc::new(Mutex::new(Pending::default()));
+    let mut map = sessions.lock().unwrap();
+    if map.len() >= MAX_SESSIONS || map.contains_key(&page.id) {
+        return;
     }
-
-    let thread_name = format!("cdp-{}", &target_id[..target_id.len().min(8)]);
-    let builder = thread::Builder::new()
-        .name(thread_name)
-        .stack_size(256 * 1024);
-
-    let sessions_cleanup = Arc::clone(&sessions);
-    let id_cleanup = target_id.clone();
-    let res = builder.spawn(move || {
-        run_session_loop(target, rx, &paths, &sessions, &missing_logged, echo_stdout);
-        sessions.lock().unwrap().remove(&target_id);
-        trim_working_set();
-    });
-
-    if res.is_err() {
-        sessions_cleanup.lock().unwrap().remove(&id_cleanup);
+    map.insert(page.id.clone(), Arc::clone(&pending));
+    drop(map);
+    let id = page.id.clone();
+    let worker_pending = Arc::clone(&pending);
+    let worker_map = Arc::clone(&sessions);
+    let worker = thread::Builder::new()
+        .name("agy-cdp".into())
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            if run_session_loop(
+                &page,
+                &session,
+                &paths,
+                &worker_map,
+                &worker_pending,
+                &commit_gate,
+                echo,
+            )
+            .is_err()
+            {
+                append_log(
+                    &paths.log_file,
+                    "Verified CDP session closed or failed",
+                    echo,
+                );
+            }
+            let mut map = worker_map.lock().unwrap();
+            if map
+                .get(&page.id)
+                .is_some_and(|current| Arc::ptr_eq(current, &worker_pending))
+            {
+                map.remove(&page.id);
+            }
+            trim_working_set();
+        });
+    if worker.is_err() {
+        sessions.lock().unwrap().remove(&id);
     }
 }
 
 fn run_session_loop(
-    target: CdpTarget,
-    rx: Receiver<SessionCmd>,
+    page: &CdpTarget,
+    session: &VerifiedSession,
     paths: &AppPaths,
     sessions: &SessionMap,
-    missing_logged: &AtomicBool,
-    echo_stdout: bool,
-) {
-    let mut ws = match connect_ws(&target.web_socket_debugger_url, Duration::from_millis(200)) {
-        Ok(ws) => ws,
-        Err(e) => {
-            append_log(
-                &paths.log_file,
-                &format!("Attach error for {}: {e}", target.id),
-                echo_stdout,
-            );
-            return;
-        }
-    };
+    pending: &Mutex<Pending>,
+    commit_gate: &Mutex<()>,
+    echo: bool,
+) -> Result<()> {
+    let mut ws = connect_ws_checked(
+        &page.web_socket_debugger_url,
+        session.port,
+        Duration::from_millis(200),
+        |stream| session.verify_peer(stream),
+    )?;
+    let mut next = 1;
+    send(&mut ws, &mut next, "Page.enable", json!({}))?;
+    let frame_tree = send(&mut ws, &mut next, "Page.getFrameTree", json!({}))?;
+    let mut top_frame = None::<String>;
+    let mut context = None::<ExecutionContext>;
+    let mut binding = None::<u64>;
+    let mut active = None::<u64>;
+    let mut compilation = None::<u64>;
+    let mut injection = None::<u64>;
+    let mut ready = false;
+    let mut reinject = true;
+    let mut config_patch = Map::new();
 
-    let mut next_id: u64 = 1;
-    let mut doc_script_id: Option<String> = None;
-    let mut pending_doc_script_call_id: Option<u64> = None;
-
-    let send_cdp = |ws: &mut WsClient,
-                    next_id: &mut u64,
-                    method: &str,
-                    params: Value|
-     -> Result<u64> {
-        let id = *next_id;
-        *next_id += 1;
-        let msg = json!({ "id": id, "method": method, "params": params }).to_string();
-        ws.send_text(&msg)?;
-        Ok(id)
-    };
-
-    let inject_full = |ws: &mut WsClient,
-                       next_id: &mut u64,
-                       doc_script_id: &mut Option<String>,
-                       pending_doc_script_call_id: &mut Option<u64>|
-     -> Result<()> {
-        let Some(src) = build_injected_source(paths, missing_logged, echo_stdout) else {
+    loop {
+        let changes = std::mem::take(&mut *pending.lock().unwrap());
+        if changes.close || SHUTDOWN.load(Ordering::Relaxed) {
+            if let Some(ctx) = context.as_ref() {
+                let cleanup = format!("return ({REMOVE_THEME_EXPR});");
+                let id = call(&mut ws, &mut next, ctx, &cleanup, Value::Null)?;
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while Instant::now() < deadline {
+                    match ws.read_event_until(deadline)? {
+                        WsEvent::Text(text)
+                            if serde_json::from_str::<Value>(&text)
+                                .ok()
+                                .and_then(|message| message["id"].as_u64())
+                                == Some(id) =>
+                        {
+                            break
+                        }
+                        WsEvent::Ping(data) => ws.send_pong_until(&data, deadline)?,
+                        WsEvent::Close => return Ok(()),
+                        _ => {}
+                    }
+                }
+            }
+            ws.close();
             return Ok(());
-        };
-        if let Some(old_id) = doc_script_id.take() {
-            let _ = send_cdp(
-                ws,
-                next_id,
-                "Page.removeScriptToEvaluateOnNewDocument",
-                json!({ "identifier": old_id }),
-            );
         }
-        let reg_id = send_cdp(
-            ws,
-            next_id,
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({ "source": &src }),
-        )?;
-        *pending_doc_script_call_id = Some(reg_id);
-
-        send_cdp(
-            ws,
-            next_id,
-            "Runtime.evaluate",
-            json!({ "expression": &src, "awaitPromise": false }),
-        )?;
-        drop(src);
-        trim_working_set();
-        Ok(())
-    };
-
-    // Only enable Page (for top-frame navigation & addScriptToEvaluateOnNewDocument).
-    // Deliberately omit `Runtime.enable`: `Runtime.addBinding` + `Runtime.bindingCalled`
-    // and `Runtime.evaluate` work without it, and skipping `Runtime.enable` avoids V8
-    // console stack-trace capture and RemoteObject heap retention in Electron.
-    if send_cdp(&mut ws, &mut next_id, "Page.enable", json!({})).is_err() {
-        return;
-    }
-    let _ = send_cdp(
-        &mut ws,
-        &mut next_id,
-        "Runtime.addBinding",
-        json!({ "name": "agySaveThemeConfig" }),
-    );
-    if let Err(e) = inject_full(
-        &mut ws,
-        &mut next_id,
-        &mut doc_script_id,
-        &mut pending_doc_script_call_id,
-    ) {
-        append_log(
-            &paths.log_file,
-            &format!("Initial inject error for {}: {e}", target.id),
-            echo_stdout,
-        );
-        return;
-    }
-
-    append_log(
-        &paths.log_file,
-        &format!("Attached target {} ({})", target.id, target.url),
-        echo_stdout,
-    );
-
-    while !SHUTDOWN.load(Ordering::Relaxed) {
-        loop {
-            match rx.try_recv() {
-                Ok(SessionCmd::Reinject) => {
-                    if inject_full(
-                        &mut ws,
-                        &mut next_id,
-                        &mut doc_script_id,
-                        &mut pending_doc_script_call_id,
-                    )
-                    .is_err()
-                    {
-                        return;
-                    }
+        reinject |= changes.reinject;
+        config_patch.extend(changes.patch);
+        if let Some(context) = context.as_ref() {
+            if active != Some(context.id) {
+                binding = Some(send(
+                    &mut ws,
+                    &mut next,
+                    "Runtime.addBinding",
+                    json!({"name": INSTALL_ENGINE, "executionContextId": context.id}),
+                )?);
+                active = Some(context.id);
+                reinject = true;
+                ready = false;
+                compilation = None;
+                injection = None;
+            }
+            if reinject
+                && binding.is_none()
+                && compilation.is_none()
+                && injection.is_none()
+                && paths.payload_js.is_file()
+            {
+                match compile_theme(&mut ws, &mut next, context, paths) {
+                    Ok(id) => compilation = Some(id),
+                    Err(_) => append_log(
+                        &paths.log_file,
+                        "Theme payload or configuration could not be applied",
+                        echo,
+                    ),
                 }
-                Ok(SessionCmd::SyncConfig(cfg_json)) => {
-                    // Lightweight cross-window delta sync (avoids re-sending full wallpaper payload!).
-                    let expr = format!(
-                        "window.__AGY_INITIAL_CONFIG__ = {cfg_json}; if (window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__) {{ window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__({cfg_json}, {{ skipSave: true }}); }}"
-                    );
-                    if send_cdp(
-                        &mut ws,
-                        &mut next_id,
-                        "Runtime.evaluate",
-                        json!({ "expression": expr, "awaitPromise": false }),
-                    )
-                    .is_err()
-                    {
-                        return;
-                    }
-                }
-                Ok(SessionCmd::Close) | Err(TryRecvError::Disconnected) => {
-                    ws.close();
-                    return;
-                }
-                Err(TryRecvError::Empty) => break,
+                reinject = false;
+            }
+            if ready && !config_patch.is_empty() {
+                call(
+                    &mut ws,
+                    &mut next,
+                    context,
+                    "return window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__?.(value, {skipSave: true});",
+                    Value::Object(std::mem::take(&mut config_patch)),
+                )?;
             }
         }
 
-        match ws.read_event() {
-            Ok(WsEvent::Text(txt)) => {
-                let Ok(msg) = serde_json::from_str::<Value>(&txt) else {
+        match ws.read_event()? {
+            WsEvent::Text(text) => {
+                let Ok(message) = serde_json::from_str::<Value>(&text) else {
                     continue;
                 };
-
-                if let Some(id) = msg.get("id").and_then(Value::as_u64) {
-                    if pending_doc_script_call_id == Some(id) {
-                        pending_doc_script_call_id = None;
-                        if let Some(ident) = msg.pointer("/result/identifier").and_then(Value::as_str)
+                if let Some(id) = message.get("id").and_then(Value::as_u64) {
+                    if id == frame_tree {
+                        let frame = &message["result"]["frameTree"]["frame"];
+                        if !frame["url"]
+                            .as_str()
+                            .is_some_and(|url| session.allows_url(url))
                         {
-                            doc_script_id = Some(ident.to_string());
+                            return Ok(());
                         }
+                        top_frame = frame["id"].as_str().map(str::to_owned);
+                        if top_frame.is_none() {
+                            return Err("Antigravity did not return a top frame".into());
+                        }
+                        send(&mut ws, &mut next, "Runtime.enable", json!({}))?;
+                    }
+                    if binding == Some(id) {
+                        if !message["error"].is_null() || !message["result"].is_object() {
+                            return Err(
+                                "Antigravity did not register the theme configuration binding"
+                                    .into(),
+                            );
+                        }
+                        binding = None;
+                    }
+                    let object = message
+                        .pointer("/result/result/objectId")
+                        .and_then(Value::as_str);
+                    if compilation == Some(id) {
+                        compilation = None;
+                        if let (Some(function), Some(context)) = (object, context.as_ref()) {
+                            if let Ok(config) = load_config(&paths.config_json) {
+                                let call_id = send(
+                                    &mut ws,
+                                    &mut next,
+                                    "Runtime.callFunctionOn",
+                                    json!({
+                                        "objectId": function,
+                                        "functionDeclaration": "function(origin, config) { return this(origin, config); }",
+                                        "arguments": [{"value": context.origin}, {"value": config}],
+                                        "returnByValue": true,
+                                        "awaitPromise": true
+                                    }),
+                                )?;
+                                injection = Some(call_id);
+                            } else {
+                                append_log(&paths.log_file, "Invalid or unreadable theme configuration; settings were retained on disk", echo);
+                            }
+                        } else {
+                            append_log(
+                                &paths.log_file,
+                                "Antigravity did not compile the theme payload",
+                                echo,
+                            );
+                        }
+                    }
+                    if let Some(function) = object {
+                        send(
+                            &mut ws,
+                            &mut next,
+                            "Runtime.releaseObject",
+                            json!({"objectId": function}),
+                        )?;
+                    }
+                    if injection == Some(id) {
+                        ready = message
+                            .pointer("/result/result/value")
+                            .and_then(Value::as_bool)
+                            == Some(true);
+                        injection = None;
+                        if !ready {
+                            append_log(
+                                &paths.log_file,
+                                "Antigravity did not acknowledge theme injection",
+                                echo,
+                            );
+                        }
+                        trim_working_set();
                     }
                     continue;
                 }
-
-                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-                if method == "Runtime.bindingCalled"
-                    && msg.pointer("/params/name").and_then(Value::as_str)
-                        == Some("agySaveThemeConfig")
-                {
-                    let raw_payload = msg
-                        .pointer("/params/payload")
-                        .and_then(Value::as_str)
-                        .unwrap_or("{}");
-                    match serde_json::from_str::<Value>(raw_payload) {
-                        Ok(Value::Object(incoming)) => {
-                            match save_config_merge(&paths.config_json, &incoming) {
-                                Ok(merged) => {
-                                    if let Ok(cfg_json) =
-                                        serde_json::to_string(&Value::Object(merged))
-                                    {
-                                        let map = sessions.lock().unwrap();
-                                        for (other_id, other_tx) in map.iter() {
-                                            if other_id != &target.id {
-                                                let _ = other_tx
-                                                    .send(SessionCmd::SyncConfig(cfg_json.clone()));
-                                            }
-                                        }
-                                    }
-                                    trim_working_set();
-                                }
-                                Err(e) => append_log(
-                                    &paths.log_file,
-                                    &format!("Failed saving theme_config.json: {e}"),
-                                    echo_stdout,
-                                ),
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(e) => append_log(
-                            &paths.log_file,
-                            &format!("Config binding JSON error: {e}"),
-                            echo_stdout,
-                        ),
+                let params = &message["params"];
+                match message["method"].as_str() {
+                    Some("Page.frameNavigated") if params["frame"]["parentId"].is_null() => {
+                        return Ok(());
                     }
-                } else if method == "Page.frameNavigated" {
-                    let is_top_frame = msg.pointer("/params/frame").is_some()
-                        && msg
-                            .pointer("/params/frame/parentId")
-                            .map(Value::is_null)
-                            .unwrap_or(true);
-                    if is_top_frame {
-                        if inject_full(
-                            &mut ws,
-                            &mut next_id,
-                            &mut doc_script_id,
-                            &mut pending_doc_script_call_id,
+                    Some("Runtime.executionContextsCleared") => {
+                        context = None;
+                        active = None;
+                        binding = None;
+                        compilation = None;
+                        injection = None;
+                        ready = false;
+                    }
+                    Some("Runtime.executionContextDestroyed") => {
+                        let old = params["executionContextId"].as_u64();
+                        if context.as_ref().is_some_and(|ctx| Some(ctx.id) == old) {
+                            context = None;
+                            active = None;
+                            binding = None;
+                            compilation = None;
+                            injection = None;
+                            ready = false;
+                        }
+                    }
+                    Some("Runtime.executionContextCreated") => {
+                        context = matching_top_context(
+                            &params["context"],
+                            top_frame.as_deref(),
+                            |origin| session.allows_origin(origin),
                         )
-                        .is_err()
-                        {
-                            return;
+                        .or(context);
+                    }
+                    Some("Runtime.bindingCalled")
+                        if ready
+                            && active.is_some()
+                            && params["name"].as_str() == Some(INSTALL_ENGINE)
+                            && params["executionContextId"].as_u64() == active =>
+                    {
+                        let Some(raw) = params["payload"].as_str() else {
+                            continue;
+                        };
+                        let Ok(patch) = parse_config_patch(raw) else {
+                            continue;
+                        };
+                        let _commit = commit_gate.lock().unwrap();
+                        if save_config_merge(&paths.config_json, &patch).is_ok() {
+                            queue_config_patch(sessions, &patch);
+                        } else {
+                            append_log(&paths.log_file, "Could not save theme configuration", echo);
                         }
                     }
+                    _ => {}
                 }
             }
-            Ok(WsEvent::Ping(data)) => {
-                if ws.send_pong(&data).is_err() {
-                    return;
-                }
-            }
-            Ok(WsEvent::Close) => return,
-            Ok(WsEvent::Timeout | WsEvent::Binary(_) | WsEvent::Pong(_)) => continue,
-            Err(_) => return,
+            WsEvent::Ping(data) => ws.send_pong(&data)?,
+            WsEvent::Close => return Ok(()),
+            _ => {}
         }
     }
-
-    ws.close();
 }
 
-fn close_all_sessions(sessions: &SessionMap) {
-    let mut map = sessions.lock().unwrap();
-    for (_id, tx) in map.drain() {
-        let _ = tx.send(SessionCmd::Close);
+fn close_all_sessions(sessions: &SessionMap) -> Vec<Arc<Mutex<Pending>>> {
+    let queues: Vec<_> = sessions
+        .lock()
+        .unwrap()
+        .drain()
+        .map(|(_, queue)| queue)
+        .collect();
+    for queue in &queues {
+        queue.lock().unwrap().close = true;
     }
+    queues
 }
 
 pub fn run(opts: DaemonOptions) -> Result<()> {
     SHUTDOWN.store(false, Ordering::SeqCst);
     register_shutdown_flag(&SHUTDOWN);
 
-    let Some(_pid_guard) = acquire_pid_lock(&opts.paths, opts.echo_stdout)? else {
+    let Some(daemon_lease) = DaemonLease::acquire(&opts.paths)? else {
         return Ok(());
     };
 
     let paths = Arc::new(opts.paths);
     let sessions: SessionMap = Arc::new(Mutex::new(HashMap::new()));
-    let missing_logged = Arc::new(AtomicBool::new(false));
+    let commit_gate = Arc::new(Mutex::new(()));
 
     append_log(
         &paths.log_file,
         &format!(
-            "Rust theme daemon started (PID {}, os={}, portFile={}, watchThemes={}).",
+            "Rust theme daemon started (PID {}, os={}, watchThemes={}).",
             std::process::id(),
             std::env::consts::OS,
-            resolve_port_file().display(),
             opts.watch_themes
         ),
         opts.echo_stdout,
     );
 
-    let mut last_port: Option<u16> = None;
+    let mut last_session = None;
     let mut last_payload_stamp = file_stamp(&paths.payload_js);
     let mut last_themes_stamp = file_stamp(&paths.themes_json);
     let mut last_engine_stamp = file_stamp(&paths.engine_js);
@@ -425,7 +466,7 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
     // Trim initial startup pages immediately so idle RAM starts minimal.
     trim_working_set();
 
-    while !SHUTDOWN.load(Ordering::Relaxed) {
+    while !SHUTDOWN.load(Ordering::Relaxed) && !daemon_lease.stop_requested() {
         // Optional live auto-rebuild when themes/themes.json or engine/core.js changes.
         if opts.watch_themes {
             let cur_themes = file_stamp(&paths.themes_json);
@@ -472,7 +513,7 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
             );
             let map = sessions.lock().unwrap();
             for tx in map.values() {
-                let _ = tx.send(SessionCmd::Reinject);
+                tx.lock().unwrap().reinject = true;
             }
         }
 
@@ -480,7 +521,7 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         let has_sessions = !sessions.lock().unwrap().is_empty();
         let scan_interval = if has_sessions {
             Duration::from_millis(3000)
-        } else if last_port.is_some() {
+        } else if last_session.is_some() {
             Duration::from_millis(1500)
         } else {
             Duration::from_millis(2500)
@@ -488,50 +529,43 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
 
         if last_scan.elapsed() >= scan_interval {
             last_scan = Instant::now();
-            match read_port_info() {
-                Some(info) => {
-                    if last_port.is_some() && last_port != Some(info.port) {
-                        close_all_sessions(&sessions);
-                    }
-                    last_port = Some(info.port);
-
-                    if let Ok(targets) = fetch_targets(info.port, Duration::from_millis(1500)) {
-                        let pages = filter_antigravity_pages(targets);
-                        let live_ids: HashSet<String> =
-                            pages.iter().map(|p| p.id.clone()).collect();
-
-                        {
-                            let mut map = sessions.lock().unwrap();
-                            let stale: Vec<String> = map
-                                .keys()
-                                .filter(|id| !live_ids.contains(*id))
-                                .cloned()
-                                .collect();
-                            for id in stale {
-                                if let Some(tx) = map.remove(&id) {
-                                    let _ = tx.send(SessionCmd::Close);
-                                }
+            match read_verified_session(&paths) {
+                Ok(Some(info)) => {
+                    match discover_session_pages(&info, Duration::from_millis(2500)) {
+                        Ok(pages) => {
+                            if last_session.as_deref() != Some(&info) {
+                                drop(close_all_sessions(&sessions));
                             }
-                        }
-
-                        for page in pages {
-                            let already = sessions.lock().unwrap().contains_key(&page.id);
-                            if !already {
+                            let info = Arc::new(info);
+                            last_session = Some(Arc::clone(&info));
+                            let ids: HashSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
+                            sessions.lock().unwrap().retain(|id, queue| {
+                                if ids.contains(id.as_str()) {
+                                    return true;
+                                }
+                                queue.lock().unwrap().close = true;
+                                false
+                            });
+                            for page in pages {
                                 spawn_session(
                                     page,
+                                    Arc::clone(&info),
                                     Arc::clone(&paths),
                                     Arc::clone(&sessions),
-                                    Arc::clone(&missing_logged),
+                                    Arc::clone(&commit_gate),
                                     opts.echo_stdout,
                                 );
                             }
                         }
+                        Err(_) => {
+                            last_session = None;
+                            drop(close_all_sessions(&sessions));
+                        }
                     }
                 }
-                None => {
-                    if last_port.is_some() {
-                        close_all_sessions(&sessions);
-                        last_port = None;
+                Ok(None) | Err(_) => {
+                    if last_session.take().is_some() {
+                        drop(close_all_sessions(&sessions));
                         trim_working_set();
                     }
                 }
@@ -541,8 +575,70 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         thread::sleep(Duration::from_millis(150));
     }
 
-    append_log(&paths.log_file, "Shutting down daemon cleanly.", opts.echo_stdout);
-    close_all_sessions(&sessions);
-    thread::sleep(Duration::from_millis(120));
+    SHUTDOWN.store(true, Ordering::SeqCst);
+    append_log(
+        &paths.log_file,
+        "Shutting down daemon cleanly.",
+        opts.echo_stdout,
+    );
+    let closing = close_all_sessions(&sessions);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while closing.iter().any(|queue| Arc::strong_count(queue) > 1) {
+        if Instant::now() >= deadline {
+            append_log(
+                &paths.log_file,
+                "Timed out waiting for CDP sessions to close",
+                opts.echo_stdout,
+            );
+            break;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commits_same_field_to_both_windows_in_order() {
+        let first = Arc::new(Mutex::new(Pending::default()));
+        let second = Arc::new(Mutex::new(Pending::default()));
+        let sessions = Arc::new(Mutex::new(HashMap::from([
+            ("first".into(), Arc::clone(&first)),
+            ("second".into(), Arc::clone(&second)),
+        ])));
+
+        queue_config_patch(&sessions, json!({"dimming": 48}).as_object().unwrap());
+        queue_config_patch(&sessions, json!({"dimming": 60}).as_object().unwrap());
+
+        for pending in [first, second] {
+            assert_eq!(
+                pending.lock().unwrap().patch.get("dimming"),
+                Some(&json!(60))
+            );
+        }
+    }
+
+    #[test]
+    fn only_verified_top_frame_gets_a_runtime_context() {
+        let allowed = |origin: &str| origin == "https://127.0.0.1:4000";
+        let mut event = json!({
+            "id": 9, "uniqueId": "doc-9", "origin": "https://127.0.0.1:4000",
+            "auxData": {"frameId": "top", "isDefault": true}
+        });
+        assert_eq!(
+            matching_top_context(&event, Some("top"), allowed)
+                .unwrap()
+                .id,
+            9
+        );
+        assert!(matching_top_context(&event, None, allowed).is_none());
+        event["auxData"]["frameId"] = json!("child");
+        assert!(matching_top_context(&event, Some("top"), allowed).is_none());
+        event["auxData"]["frameId"] = json!("top");
+        event["origin"] = json!("https://127.0.0.1:4001");
+        assert!(matching_top_context(&event, Some("top"), allowed).is_none());
+    }
 }

@@ -1,8 +1,12 @@
 pub mod builder;
 pub mod cdp;
+mod cdp_peer;
 pub mod config;
 pub mod daemon;
+mod daemon_control;
 pub mod installer;
+#[cfg(windows)]
+pub mod launcher;
 pub mod paths;
 pub mod sys;
 pub mod ws;

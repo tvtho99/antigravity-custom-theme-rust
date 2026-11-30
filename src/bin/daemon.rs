@@ -4,8 +4,9 @@ use agy_theme::daemon::{run, DaemonOptions};
 use agy_theme::paths::AppPaths;
 use std::env;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
-fn main() {
+fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut explicit_root: Option<PathBuf> = None;
     let mut watch_themes = false;
@@ -26,9 +27,15 @@ fn main() {
 
     let paths = AppPaths::discover(explicit_root.as_deref());
     let echo_stdout = env::var("AGY_DAEMON_STDOUT").as_deref() == Ok("1");
-    let _ = run(DaemonOptions {
+    match run(DaemonOptions {
         paths,
         echo_stdout,
         watch_themes,
-    });
+    }) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("[agy-theme-daemon] {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

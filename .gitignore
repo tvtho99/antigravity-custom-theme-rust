@@ -5,6 +5,10 @@
 dist/
 daemon.log
 daemon.pid
+daemon.lock
+daemon.control.lock
+daemon.stop.*
+theme_config.json.lock
 theme_config.json
 theme_config.json.tmp
 silent-start.vbs
@@ -12,3 +16,7 @@ silent-start.vbs
 # OS junk
 .DS_Store
 Thumbs.db
+
+agy-cdp-session.json
+agy-installation.json
+agy-launcher.json

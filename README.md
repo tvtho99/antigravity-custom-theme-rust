@@ -28,6 +28,7 @@ Ngoài việc viết lại toàn bộ backend/CLI/daemon bằng Rust, `engine/co
 - **Gemini Quota HUD biến hình theo từng nhân vật Anime**: Tự động đồng bộ biểu tượng, họa tiết nền, màu thanh năng lượng & nhãn theo từng ảnh nền đang hiển thị — **Itachi** (Mangekyou Sharingan + trăng máu & lông quạ + `5-HOUR CHAKRA` / `1-WEEK MANGEKYOU`), **Kakashi** (tia sét Chidori / Kamui + `5-HOUR CHIDORI` / `1-WEEK KAMUI`), và các preset Pure-CSS (ngôi sao 4 cánh & chòm sao), kèm nút **⏭ Đổi nhanh** và **↻ Sync 1-click** thuần UI/DOM (0 live blur, 0 chọc API nội bộ).
 - **Tự đổi trọn bộ ảnh 2K + giao diện & Quota HUD mỗi 5 phút không lag (`Auto 5m`)**: Xoay vòng trọn bộ **8 ảnh 2K Itachi & Kakashi**, pre-decode trên luồng phụ (`Image.decode()`), bỏ hoàn toàn forced layout reflow (chỉ **`1.5–2.5 ms`** trên idle frame `requestIdleCallback`), có mốc wall-clock dự phòng chống throttle khi chuyển cửa sổ/sleep, cache 10 mục pre-baked L-glass (`< 200 KB`), tự tạm dừng khi ẩn cửa sổ (**0% CPU nền**), chỉnh chu kỳ (`Off / 2m / 5m / 10m / 15m / 30m`) hoặc bấm `⏭` ngay trên card Quota.
 - **Compact Sidebar (`Compact Sidebar`)**: Ẩn gọn 3 mục `Automations`, `Customizations` và `Custom theme` khỏi đỉnh sidebar để danh sách Project rộng hơn (+110px); chuyển nút mở **Custom Theme Studio (`✨`)** lên thanh Titlebar cạnh Gemini Quota (vẫn bật lại bất cứ lúc nào trong Custom Theme Studio hoặc mở qua `Settings → Appearance`).
+- **AI Card (tắt mặc định)** để chữ của câu trả lời AI hiển thị trực tiếp trên nền trong khi khối code và bảng vẫn có khung. Bật AI Card trong Custom Theme Studio để dùng nền card.
 
 ## Preset đi kèm sẵn (`themes/themes.json` — 12 Presets)
 
@@ -50,9 +51,9 @@ Ngoài việc viết lại toàn bộ backend/CLI/daemon bằng Rust, `engine/co
 
 1. Tải/clone repo về máy (cần cài sẵn [Rust](https://rustup.rs/) để tự build lần đầu).
 2. **Double-click vào file [`agy-theme.bat`](agy-theme.bat)** ở thư mục gốc:
-   - Lần đầu mở, file `.bat` sẽ tự chạy `cargo build --release` nếu chưa có binary.
+   - Lần đầu mở, file `.bat` sẽ tự chạy `cargo build --release --locked` nếu chưa có binary.
    - Hiện menu tiếng Việt với đầy đủ chức năng:
-     - **`[1]` Cài đặt & chạy ngầm tự động**: build payload (`~4 ms`), patch cờ `--remote-debugging-port=0` vào shortcut `Antigravity.lnk`, đăng ký & bật **Windows Scheduled Task (`AntigravityCustomTheme`)** chạy tách biệt khỏi Antigravity.
+     - **`[1]` Cài đặt & chạy ngầm tự động**: build payload (`~4 ms`), đăng ký & bật **Windows Scheduled Task (`AntigravityCustomTheme`)** chạy tách biệt khỏi Antigravity.
      - **`[2]` Build lại theme**: sau khi sửa `themes/themes.json` hoặc thêm ảnh nền mới (daemon đang chạy sẽ tự hot-reload trong ~150 ms).
      - **`[3]` Kiểm tra trạng thái & RAM thực tế** (`status`).
      - **`[4]` Kiểm tra live trên Antigravity** (`verify` — xác nhận `themeActive: true`, `hasLiveBlurRule: false`).
@@ -60,11 +61,8 @@ Ngoài việc viết lại toàn bộ backend/CLI/daemon bằng Rust, `engine/co
      - **`[6]` Chế độ Watch Themes**: tự động rebuild + hot-reload mỗi khi bạn lưu `themes/themes.json` hoặc `engine/core.js`.
      - **`[7]` Tạm dừng daemon** (`stop`).
      - **`[8]` Gỡ cài đặt sạch sẽ** (`uninstall` — xoá Scheduled Task, dừng daemon và khôi phục giao diện mặc định).
-     - **`[9]` Build lại binary Rust** (`cargo build --release` an toàn — tự dừng daemon trước để không bị khóa file `.exe`).
-3. **Sau lần bấm `[1]` đầu tiên (Antigravity v2.33.0+):**
-   - Chuột phải icon **Antigravity ở System Tray → Quit** (thoát hẳn, không chỉ bấm X).
-   - Mở lại Antigravity từ shortcut **Desktop** hoặc **Start Menu** *(nếu bạn ghim icon trên Taskbar, hãy Unpin icon cũ rồi Pin lại từ Start Menu để giữ cờ `--remote-debugging-port=0`)*.
-   - Bấm nút **✨ Custom theme** ngay dưới mục **Customizations** ở sidebar trái để đổi theme, chỉnh độ tối/blur, hoặc upload ảnh nền & avatar!
+     - **`[9]` Build lại binary Rust** (`cargo build --release --locked` an toàn — tự dừng daemon trước để không bị khóa file `.exe`).
+3. Khi daemon đã chạy, thiết lập [phiên thử CDP riêng](#phiên-thử-cdp-riêng) để áp theme.
 
 > `agy-theme.bat` cũng hỗ trợ truyền tham số trực tiếp từ CMD/PowerShell, ví dụ: `agy-theme.bat install`, `agy-theme.bat build`, `agy-theme.bat status`, `agy-theme.bat verify`, `agy-theme.bat uninstall`.
 
@@ -73,7 +71,7 @@ Ngoài việc viết lại toàn bộ backend/CLI/daemon bằng Rust, `engine/co
 #### 1. Biên dịch bản Release (chỉ cần chạy 1 lần)
 
 ```powershell
-cargo build --release
+cargo build --release --locked
 ```
 
 Tạo ra 2 file thực thi siêu gọn:
@@ -85,11 +83,11 @@ Tạo ra 2 file thực thi siêu gọn:
 ```powershell
 .\target\release\agy-theme.exe install
 ```
-*(Hoặc dùng wrapper `powershell -ExecutionPolicy Bypass -File scripts\install-win.ps1`)*
+*(Hoặc dùng wrapper `powershell -File scripts\install-win.ps1`)*
 
 Lệnh `install` sẽ tự động:
 1. Build `dist\theme_payload.js` nếu chưa có.
-2. Patch cờ `--remote-debugging-port=0` vào các shortcut `Antigravity.lnk` (Desktop, Start Menu, Startup, Taskbar) cho Antigravity v2.33.0+.
+2. Giữ nguyên các shortcut Antigravity. Nếu dùng bản cũ từng sửa shortcut, kiểm tra thuộc tính Target và chỉ bỏ cờ debugging do lần cài cũ thêm.
 3. Đăng ký & khởi chạy ngay **Windows Scheduled Task (`AntigravityCustomTheme`)** chạy trực tiếp `agy-theme-daemon.exe` tách biệt khỏi vòng đời Antigravity (tự fallback sang Startup `.lnk` nếu không có quyền Task Scheduler; dùng `--no-startup` nếu chỉ muốn chạy phiên hiện tại).
 4. Xác nhận PID + lượng RAM tiêu thụ của daemon.
 
@@ -119,15 +117,51 @@ Lệnh `install` sẽ tự động:
 .\target\release\agy-theme.exe uninstall
 ```
 
+Dùng `uninstall --no-startup` với cùng `--root` để dừng phiên đã cài bằng `install --no-startup` và khôi phục giao diện của phiên đó. Lệnh giữ các đăng ký tự khởi động hiện có.
+
 ### 4. macOS / Linux
 
 ```bash
-cargo build --release
+cargo build --release --locked
 ./target/release/agy-theme install
 # hoặc: bash scripts/install-unix.sh
 ```
 
-Có thể tuỳ chỉnh vị trí `DevToolsActivePort` bất cứ lúc nào bằng biến môi trường `AGY_PORT_FILE=/path/to/DevToolsActivePort`.
+### Launcher một chạm trên Windows
+
+Nhấp đúp **[launch-antigravity.bat](launch-antigravity.bat)** để mở Antigravity bằng tài khoản Windows hiện tại. Launcher tìm bản cài ở `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`. Khi dùng đường dẫn cài khác hoặc muốn chuyển cấu hình cũ sang tài khoản hiện tại, chạy một lần lệnh sau.
+
+```powershell
+cargo build --release --locked
+.\target\release\agy-theme.exe configure-launcher --app "C:\Antigravity\Antigravity.exe"
+```
+
+Launcher giữ hồ sơ Electron trong `%LOCALAPPDATA%\AntigravityCustomTheme\profile`. Đăng nhập Antigravity trong cửa sổ launcher nếu được yêu cầu. Launcher dùng chung daemon của checkout với task tự khởi động của Windows. Cổng CDP lắng nghe loopback. Khi cổng UI đổi, daemon xác minh language server đi kèm trước khi áp theme.
+
+Chạy `status`, `verify` hoặc `stop` từ checkout. Nếu cấu hình `--test-user <tài khoản cục bộ>` để dùng RunAs, truyền `--root "$env:LOCALAPPDATA\AntigravityCustomTheme\runtime"` từ tài khoản đó để kiểm tra hoặc dừng daemon riêng.
+
+Launcher yêu cầu bản upstream sạch và từ chối cấu trúc gói có wrapper BetterGravity. Thư mục `.bettergravity/backups` có thể còn lại sau khi gỡ. Tài khoản thử trên cùng host vẫn chia sẻ mạng loopback với các tiến trình khác. Dùng VM nếu cần cô lập cả mạng và tài khoản.
+
+Trình cài đặt tự khởi động ghi `agy-installation.json` để đối chiếu đăng ký dịch vụ hoặc shortcut daemon khi nâng cấp và gỡ. Installer báo nếu tài nguyên đã được chỉnh sửa và giữ mục đó để người dùng xem lại.
+
+
+### Phiên thử CDP riêng
+
+Sau khi nâng cấp từ bản cũ, chạy `agy-theme build` để tạo lại payload bằng engine mới.
+
+Mở Antigravity trong hồ sơ thử đã xác minh theo phiên bản và hệ điều hành đang dùng. Thiết lập ba biến môi trường sau để chọn phiên.
+
+| Biến | Giá trị |
+| --- | --- |
+| `AGY_PORT_FILE` | Đường dẫn tuyệt đối đến `DevToolsActivePort` trong hồ sơ thử riêng. Daemon từ chối hồ sơ mặc định. |
+| `AGY_CDP_EXECUTABLE` | Đường dẫn tuyệt đối đến executable Antigravity đã cài. |
+| `AGY_CDP_APP_ORIGIN` | Origin HTTP(S) chính xác của UI trong phiên thử, dạng `https://127.0.0.1:<port>`. Cổng UI có thể khác cổng CDP. |
+
+Chạy `agy-theme configure-session` với ba biến đã thiết lập để lưu cấu hình cho daemon tự khởi động sau đăng nhập. Daemon đọc `agy-cdp-session.json` từ checkout đã chọn. Ba biến môi trường đặt cùng lúc sẽ ưu tiên hơn tệp đã lưu. Nếu origin UI thay đổi, cập nhật nó rồi chạy lại `configure-session`. Daemon dùng cấu hình đã lưu sẽ đọc lại khi quét, không cần khởi động lại.
+
+Dùng dữ liệu và tài khoản thử. Cổng CDP loopback vẫn cho tiến trình cục bộ khác kết nối nếu có quyền. `status` cho biết còn thiếu thiết lập hoặc không xác minh được phiên. Sau khi thử, thoát hẳn phiên Antigravity debug để đóng cổng. Build payload và liệt kê preset có thể chạy độc lập.
+
+Ảnh HTTPS bên ngoài cần xác nhận trước khi tải và máy chủ ảnh cần hỗ trợ CORS. Trong Custom Theme Studio, chọn **Restore Saved Images** để chuyển URL ảnh cũ thành dữ liệu ảnh đã lưu, hoặc chọn **Restore Preset Images** để nạp ảnh HTTPS của preset đang dùng trong cửa sổ hiện tại. Tệp ảnh cục bộ và dữ liệu ảnh hợp lệ đã lưu vẫn dùng được. Nếu cấu hình cũ hỏng hoặc vượt giới hạn, bản trên đĩa được giữ nguyên để khôi phục.
 
 ## Cấu trúc dự án
 
@@ -153,7 +187,7 @@ antigravity-custom-theme-rust/
 │   ├── cdp.rs                  # Local HTTP/1.1 + CDP evaluate / verify / cleanup
 │   ├── builder.rs              # Trình biên dịch payload thuần Rust (EXIF, Lanczos3, WebP/JPEG, SVG)
 │   ├── daemon.rs               # CDP daemon tiết kiệm RAM (on-demand read, delta sync, trim working set)
-│   ├── installer.rs            # Cài đặt / gỡ bỏ Windows, macOS, Linux + patch shortcut CDP
+│   ├── installer.rs            # Cài đặt / gỡ đăng ký daemon trên Windows, macOS và Linux
 │   ├── config.rs               # Ghi atomic theme_config.json & xoay vòng daemon.log
 │   ├── paths.rs                # Tự nhận diện repo root & DevToolsActivePort đa nền tảng
 │   └── sys.rs                  # Win32 / Unix PID, memory stats, detached spawn, working-set trim
