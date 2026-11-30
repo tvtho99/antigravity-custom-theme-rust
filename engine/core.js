@@ -25,6 +25,7 @@
   const STORAGE_AUTO_ROTATE = 'agy_auto_rotate_v1';
   const STORAGE_AUTO_ROTATE_MIN = 'agy_auto_rotate_min_v1';
   const STORAGE_COMPACT_SIDEBAR = 'agy_compact_sidebar_v1';
+  const STORAGE_AI_CARD = 'agy_ai_card_v1';
 
   const CHECK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
   const REFRESH_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
@@ -84,7 +85,10 @@
     const compactSidebar = localStorage.getItem(STORAGE_COMPACT_SIDEBAR) !== null
       ? localStorage.getItem(STORAGE_COMPACT_SIDEBAR) !== 'false'
       : (init.compactSidebar !== undefined ? init.compactSidebar : true);
-    return { themeName, bubbleName, inputStyle, dimming, wpEnabled, customWp, userAvatar, agentAvatar, glassBlur, avatarSize, avatarRadius, showQuotaSidebar, showQuotaTitlebar, autoRotate, autoRotateMin, compactSidebar };
+    const showAiCard = localStorage.getItem(STORAGE_AI_CARD) !== null
+      ? localStorage.getItem(STORAGE_AI_CARD) === 'true'
+      : (init.showAiCard !== undefined ? Boolean(init.showAiCard) : false);
+    return { themeName, bubbleName, inputStyle, dimming, wpEnabled, customWp, userAvatar, agentAvatar, glassBlur, avatarSize, avatarRadius, showQuotaSidebar, showQuotaTitlebar, autoRotate, autoRotateMin, compactSidebar, showAiCard };
   }
 
   // Downscale user/agent avatar uploads to 192x192 WebP once so theme_config.json stays tiny
@@ -390,6 +394,9 @@
       if (overrides.compactSidebar !== undefined) {
         localStorage.setItem(STORAGE_COMPACT_SIDEBAR, String(st.compactSidebar));
       }
+      if (overrides.showAiCard !== undefined) {
+        localStorage.setItem(STORAGE_AI_CARD, String(st.showAiCard));
+      }
     } catch (e) {}
 
     if (!opts.skipSave) {
@@ -694,18 +701,28 @@
     ` : '');
 
     const aiCardCss = mainTheme.aiCardBg ? `
-      /* Translucent reading card for AI responses (zero live backdrop-filter, lightweight shadow) */
+      /* AI responses: transparent directly on wallpaper by default, or optional reading card */
       .agy-shell [data-testid="agent-response"] {
-        background: ${mainTheme.aiCardBg} !important;
+        background: ${st.showAiCard ? mainTheme.aiCardBg : 'transparent'} !important;
         ${isLight ? `color: ${uiInk} !important;` : ''}
         backdrop-filter: none !important;
-        border: 1px solid ${mainTheme.aiCardBorder || (isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.1)')} !important;
-        border-radius: 14px !important;
-        padding: 12px 16px !important;
+        border: ${st.showAiCard ? `1px solid ${mainTheme.aiCardBorder || (isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.1)')}` : 'none'} !important;
+        border-radius: ${st.showAiCard ? '14px' : '0'} !important;
+        padding: ${st.showAiCard ? '12px 16px' : '2px 0'} !important;
         box-shadow: none !important;
         box-sizing: border-box !important;
-        overflow: hidden !important;
+        overflow: ${st.showAiCard ? 'hidden' : 'visible'} !important;
+        ${!st.showAiCard && !isLight ? 'text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);' : ''}
       }
+      ${!st.showAiCard ? `
+      .agy-shell [data-testid="agent-response"] pre,
+      .agy-shell [data-testid="agent-response"] .md-table-frame {
+        background: ${preCodeBg} !important;
+        border: 1px solid ${mainTheme.aiCardBorder || (isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.12)')} !important;
+        border-radius: 10px !important;
+        text-shadow: none;
+      }
+      ` : ''}
       .agy-shell [data-testid="agent-response"] .md-table-bleed,
       .agy-shell [data-testid="agent-response"] .md-table-host {
         width: 100% !important;
@@ -1473,6 +1490,10 @@
                 <input id="agy-compact-sb-toggle" type="checkbox" ${st.compactSidebar ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
                 Compact Sidebar
               </label>
+              <label title="Bật/tắt khung card bọc quanh câu trả lời AI (tắt = chữ nằm thẳng lên nền ảnh)" style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #d4d4d8; cursor: pointer;">
+                <input id="agy-ai-card-toggle" type="checkbox" ${st.showAiCard ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
+                AI Card
+              </label>
               <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8;">
                 Auto
                 <select id="agy-rotate-select" style="background: rgba(15, 23, 42, 0.85); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 7px; padding: 3px 6px; font-size: 12px; cursor: pointer;">
@@ -1740,6 +1761,12 @@
         applyTheme({ compactSidebar: e.target.checked });
       });
     }
+    const aiCardToggle = container.querySelector('#agy-ai-card-toggle');
+    if (aiCardToggle) {
+      aiCardToggle.addEventListener('change', (e) => {
+        applyTheme({ showAiCard: e.target.checked });
+      });
+    }
     const rotateSelect = container.querySelector('#agy-rotate-select');
     if (rotateSelect) {
       rotateSelect.addEventListener('change', (e) => {
@@ -1892,7 +1919,7 @@
             throw new Error('Config must be a JSON object');
           }
           const allowed = {};
-          const keys = ['themeName', 'bubbleName', 'inputStyle', 'dimming', 'wpEnabled', 'customWp', 'userAvatar', 'agentAvatar', 'glassBlur', 'avatarSize', 'avatarRadius', 'showQuotaSidebar', 'showQuotaTitlebar', 'autoRotate', 'autoRotateMin', 'compactSidebar'];
+          const keys = ['themeName', 'bubbleName', 'inputStyle', 'dimming', 'wpEnabled', 'customWp', 'userAvatar', 'agentAvatar', 'glassBlur', 'avatarSize', 'avatarRadius', 'showQuotaSidebar', 'showQuotaTitlebar', 'autoRotate', 'autoRotateMin', 'compactSidebar', 'showAiCard'];
           keys.forEach((k) => {
             if (parsed[k] !== undefined) allowed[k] = parsed[k];
           });
@@ -1922,6 +1949,7 @@
       localStorage.removeItem(STORAGE_AUTO_ROTATE);
       localStorage.removeItem(STORAGE_AUTO_ROTATE_MIN);
       localStorage.removeItem(STORAGE_COMPACT_SIDEBAR);
+      localStorage.removeItem(STORAGE_AI_CARD);
       applyTheme({
         themeName: DEFAULT_THEME_KEY,
         bubbleName: DEFAULT_THEME_KEY,
@@ -1938,7 +1966,8 @@
         showQuotaTitlebar: true,
         autoRotate: true,
         autoRotateMin: 5,
-        compactSidebar: true
+        compactSidebar: true,
+        showAiCard: false
       });
       const defTh = THEMES[DEFAULT_THEME_KEY] || {};
       syncAvPreview(userAvPreview, defTh.userAvatar || '', 'U');
@@ -1957,6 +1986,7 @@
       if (quotaSbToggle) quotaSbToggle.checked = true;
       if (quotaTbToggle) quotaTbToggle.checked = true;
       if (compactSbToggle) compactSbToggle.checked = true;
+      if (aiCardToggle) aiCardToggle.checked = false;
       if (rotateSelect) rotateSelect.value = '5';
 
       container.querySelectorAll('.agy-preset-card').forEach(c => {
