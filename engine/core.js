@@ -97,6 +97,16 @@
   const initialConfig = typeof agyInitialConfig === 'undefined' ? {} : agyInitialConfig;
   let lastQuotaSource;
   let lastQuota;
+  const bootAt = typeof window.__AGY_BOOT_AT__ === 'number'
+    ? window.__AGY_BOOT_AT__
+    : (window.__AGY_BOOT_AT__ = Date.now());
+
+  function clearStartupQuotaTimer() {
+    if (window.__AGY_STARTUP_QUOTA_TIMER__) {
+      clearTimeout(window.__AGY_STARTUP_QUOTA_TIMER__);
+      window.__AGY_STARTUP_QUOTA_TIMER__ = 0;
+    }
+  }
 
   const THEMES = sanitizePresets(/*__THEMES_PLACEHOLDER__*/{});
   const THEME_KEYS = Object.keys(THEMES);
@@ -1617,6 +1627,12 @@
   }
 
   function removeCustomTheme({ hotReload = false } = {}) {
+    clearStartupQuotaTimer();
+    if (!hotReload) {
+      window.__AGY_STARTUP_QUOTA_SYNCED__ = false;
+      window.__AGY_STARTUP_QUOTA_ATTEMPTS__ = 0;
+      delete window.__AGY_BOOT_AT__;
+    }
     if (removed) return;
     removed = true;
     if (Object.keys(pendingSave).length) persistThemeConfig(pendingSave, false);
@@ -2740,6 +2756,11 @@
     if (!validateQuotaCache(data)) return false;
     try {
       localStorage.setItem(STORAGE_QUOTA_CACHE, JSON.stringify(data));
+      if (data.syncedAt >= bootAt) {
+        clearStartupQuotaTimer();
+        window.__AGY_STARTUP_QUOTA_SYNCED__ = true;
+        window.__AGY_STARTUP_QUOTA_ATTEMPTS__ = 0;
+      }
       return true;
     } catch (e) {
       return false;
@@ -2944,19 +2965,27 @@
     const current = readQuotaCache();
     if (current && current.syncedAt > data.syncedAt) return false;
     if (!saveQuotaCache(data)) return false;
+    clearStartupQuotaTimer();
+    window.__AGY_STARTUP_QUOTA_SYNCED__ = true;
+    window.__AGY_STARTUP_QUOTA_ATTEMPTS__ = 0;
     refreshQuotaWidgets();
     return true;
   }
 
   function findSidebarSettingsButton() {
-    const sidebar = document.querySelector('[data-testid="sidebar-split"] > :first-child');
+    const globalDirect = document.querySelector('[data-testid="settings-button"]');
+    if (globalDirect) return globalDirect;
+    const sidebar = document.querySelector('[data-testid="sidebar-split"] > :first-child')
+      || document.querySelector('aside, [data-sidebar="true"], .bg-sidebar');
     if (!sidebar) return null;
-    const direct = sidebar.querySelector('[data-testid="settings-button"]');
+    const direct = sidebar.querySelector ? sidebar.querySelector('[data-testid="settings-button"]') : null;
     if (direct) return direct;
     // Use textContent (zero layout reflow, unlike innerText)
-    return Array.from(sidebar.querySelectorAll('button, a')).find(
-      el => (el.textContent || '').trim() === 'Settings'
-    ) || null;
+    return sidebar.querySelectorAll
+      ? (Array.from(sidebar.querySelectorAll('button, a')).find(
+          el => (el.textContent || '').trim() === 'Settings'
+        ) || null)
+      : null;
   }
 
   function tryPassiveCaptureQuotaFromModal() {
@@ -2987,6 +3016,7 @@
     refreshQuotaWidgets();
 
     const wasAlreadyOpen = Boolean(document.querySelector('.settings-modal-container'));
+    const prevFocus = !openVisibleOnly && !wasAlreadyOpen ? document.activeElement : null;
     let hideStyle = null;
     let hiddenWrapper = null;
     let prevWrapperOpacity = '';
@@ -3093,6 +3123,9 @@
     } finally {
       signal.removeEventListener('abort', restore);
       restore();
+      if (prevFocus && prevFocus !== document.body && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+        try { prevFocus.focus({ preventScroll: true }); } catch (e) {}
+      }
       if (!signal.aborted) {
         window.__AGY_QUOTA_SYNCING__ = false;
         refreshQuotaWidgets();
@@ -3684,6 +3717,66 @@
     `;
   }
 
+  function isEditableElementFocused() {
+    const active = document.activeElement;
+    if (!active) return false;
+    const tag = String(active.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return Boolean(active.isContentEditable);
+  }
+
+  function maybeScheduleStartupQuotaSync() {
+    if (removed || window.__AGY_STARTUP_QUOTA_SYNCED__ || window.__AGY_QUOTA_SYNCING__ || window.__AGY_STARTUP_QUOTA_TIMER__) {
+      return;
+    }
+    const st = getState();
+    if (!st.showQuotaSidebar && !st.showQuotaTitlebar) return;
+    const cache = readQuotaCache();
+    if (cache && cache.syncedAt >= bootAt) {
+      window.__AGY_STARTUP_QUOTA_SYNCED__ = true;
+      window.__AGY_STARTUP_QUOTA_ATTEMPTS__ = 0;
+      return;
+    }
+    const settingsBtn = findSidebarSettingsButton();
+    if (!settingsBtn || typeof settingsBtn.click !== 'function') return;
+
+    const attempts = window.__AGY_STARTUP_QUOTA_ATTEMPTS__ || 0;
+    const delay = attempts === 0 ? 150 : (attempts === 1 ? 1500 : 3000);
+    window.__AGY_STARTUP_QUOTA_TIMER__ = setTimeout(async () => {
+      window.__AGY_STARTUP_QUOTA_TIMER__ = 0;
+      if (removed || window.__AGY_STARTUP_QUOTA_SYNCED__) return;
+      const curSt = getState();
+      if (!curSt.showQuotaSidebar && !curSt.showQuotaTitlebar) return;
+      const curCache = readQuotaCache();
+      if (curCache && curCache.syncedAt >= bootAt) {
+        window.__AGY_STARTUP_QUOTA_SYNCED__ = true;
+        window.__AGY_STARTUP_QUOTA_ATTEMPTS__ = 0;
+        return;
+      }
+      if (window.__AGY_QUOTA_SYNCING__ || document.querySelector('.settings-modal-container') || isEditableElementFocused()) {
+        const nextAttempts = (window.__AGY_STARTUP_QUOTA_ATTEMPTS__ || 0) + 1;
+        window.__AGY_STARTUP_QUOTA_ATTEMPTS__ = nextAttempts;
+        if (nextAttempts < 3) maybeScheduleStartupQuotaSync();
+        return;
+      }
+      const ok = await syncQuotaFromSettingsUI(false, { startup: true });
+      if (removed || window.__AGY_STARTUP_QUOTA_SYNCED__) return;
+      const afterCache = readQuotaCache();
+      if (ok || (afterCache && afterCache.syncedAt >= bootAt)) {
+        window.__AGY_STARTUP_QUOTA_SYNCED__ = true;
+        window.__AGY_STARTUP_QUOTA_ATTEMPTS__ = 0;
+      } else {
+        const nextAttempts = (window.__AGY_STARTUP_QUOTA_ATTEMPTS__ || 0) + 1;
+        window.__AGY_STARTUP_QUOTA_ATTEMPTS__ = nextAttempts;
+        if (nextAttempts < 3) {
+          maybeScheduleStartupQuotaSync();
+        } else {
+          window.__AGY_STARTUP_QUOTA_SYNCED__ = true;
+        }
+      }
+    }, delay);
+  }
+
   function refreshQuotaWidgets() {
     if (removed) return;
     injectOrUpdateSidebarQuotaCard();
@@ -3692,6 +3785,7 @@
     if (pop && pop.style.display !== 'none') {
       updateQuotaPopoverContent(pop);
     }
+    maybeScheduleStartupQuotaSync();
   }
 
   window.__ANTIGRAVITY_SYNC_QUOTA__ = syncQuotaFromSettingsUI;
@@ -3763,6 +3857,7 @@
     clearTimeout(window.__AGY_TICK_TIMER__);
     window.__AGY_TICK_TIMER__ = 0;
   }
+  clearStartupQuotaTimer();
   if (window.__AGY_QUOTA_TIMER__) {
     clearInterval(window.__AGY_QUOTA_TIMER__);
     window.__AGY_QUOTA_TIMER__ = 0;

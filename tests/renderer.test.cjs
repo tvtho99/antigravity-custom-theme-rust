@@ -29,7 +29,7 @@ function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B
     .replace('/*__THEMES_PLACEHOLDER__*/{}', JSON.stringify(themes))
     .replace(
       '  window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;',
-      '  return { THEMES, applyTheme, getState, persistThemeConfig, readQuotaCache, removeCustomTheme, importThemeConfig, remoteImageUrl, renderThemePanels, formatAge, syncQuotaFromSettingsUI, applyExternalQuotaCache: typeof applyExternalQuotaCache === "function" ? applyExternalQuotaCache : undefined };'
+      '  return { THEMES, applyTheme, getState, persistThemeConfig, readQuotaCache, removeCustomTheme, importThemeConfig, remoteImageUrl, renderThemePanels, formatAge, syncQuotaFromSettingsUI, refreshQuotaWidgets, applyExternalQuotaCache: typeof applyExternalQuotaCache === "function" ? applyExternalQuotaCache : undefined, maybeScheduleStartupQuotaSync: typeof maybeScheduleStartupQuotaSync === "function" ? maybeScheduleStartupQuotaSync : undefined };'
     );
   let controls = new Map();
   let optionLabels = new Map();
@@ -508,4 +508,128 @@ test('standalone CDP quota step script executes cleanly across shell, modal, and
   assert.equal(done.quota.plan, 'Google AI Ultra');
   assert.equal(done.quota.groups[0].fiveHour.pct, 63);
   assert.ok(saved.has('agy_quota_cache_v1'));
+
+  // Reuses ultra-fresh (<8s) startup quota cache immediately, but ignores stale (>=8s) cache
+  const freshSnap = JSON.stringify({
+    syncedAt: Date.now() - 1500,
+    plan: 'Google AI Pro',
+    groups: [{ fullLabel: 'Gemini Models', label: 'Gemini', fiveHour: { pct: 95, refreshAt: null }, weekly: null }],
+  });
+  const freshSandbox = {
+    ...sandbox,
+    window: {},
+    localStorage: { getItem: (k) => k === 'agy_quota_cache_v1' ? freshSnap : null, setItem() {} },
+    document: { ...sandbox.document, querySelector: () => null },
+  };
+  freshSandbox.window = freshSandbox;
+  const reused = vm.runInNewContext(expr, freshSandbox);
+  assert.equal(reused.state, 'ok');
+  assert.equal(reused.quota.groups[0].fiveHour.pct, 95);
+
+  const oldSnap = JSON.stringify({
+    syncedAt: Date.now() - 30_000,
+    plan: 'Google AI Pro',
+    groups: [{ fullLabel: 'Gemini Models', label: 'Gemini', fiveHour: { pct: 50, refreshAt: null }, weekly: null }],
+  });
+  const staleSandbox = {
+    ...sandbox,
+    window: {},
+    localStorage: { getItem: (k) => k === 'agy_quota_cache_v1' ? oldSnap : null, setItem() {} },
+    document: { ...sandbox.document, querySelector: () => null },
+  };
+  staleSandbox.window = staleSandbox;
+  assert.equal(vm.runInNewContext(expr, staleSandbox).state, 'loading_shell');
+});
+
+test('automatically syncs quota once after startup even when stale cache exists and skips hot-reload duplicates', async () => {
+  const staleTime = Date.now() - 3_600_000;
+  const staleCache = JSON.stringify({
+    syncedAt: staleTime,
+    plan: 'Pro',
+    groups: [{ fullLabel: 'Gemini Models', fiveHour: { pct: 41, refreshAt: null } }],
+  });
+  const ui = renderer({}, { agy_quota_cache_v1: staleCache });
+
+  let modalOpen = false;
+  let modelsClicked = false;
+  let settingsClicks = 0;
+  const makeLeaf = (text) => ({ children: [], childNodes: [{ nodeType: 3, nodeValue: text }], textContent: text });
+  const closeBtn = {
+    getAttribute: (n) => n === 'aria-label' ? 'Close' : null,
+    click: () => { modalOpen = false; },
+  };
+  const modelsTab = { innerText: '', textContent: 'Models', click: () => { modelsClicked = true; } };
+  const modal = {
+    parentElement: null,
+    innerText: '',
+    get textContent() { return modelsClicked ? 'Models & Usage' : 'General'; },
+    get children() {
+      return modelsClicked
+        ? [makeLeaf('Your plan: Google AI Pro'), makeLeaf('Gemini Models'), makeLeaf('Five Hour Limit Remaining'), makeLeaf('89%'), makeLeaf('Resets in 4h 10m')]
+        : [makeLeaf('General')];
+    },
+    childNodes: [],
+    querySelectorAll: (sel) => sel === 'button' ? [closeBtn] : [modelsTab],
+  };
+  const settingsBtn = {
+    parentElement: { insertBefore() {} },
+    click: () => { settingsClicks += 1; modalOpen = true; },
+  };
+  ui.document.createElement = () => ({
+    style: {},
+    dataset: {},
+    innerHTML: '',
+    querySelector: () => null,
+    remove() {},
+  });
+  ui.document.querySelector = (sel) => {
+    if (sel === '[data-testid="settings-button"]') return settingsBtn;
+    if (sel === '.settings-modal-container') return modalOpen ? modal : null;
+    return null;
+  };
+  ui.document.dispatchEvent = () => {};
+  ui.window.dispatchEvent = () => {};
+
+  ui.applyTheme({}, { initial: true, skipSave: true });
+  await new Promise((r) => setTimeout(r, 120));
+
+  const synced = ui.readQuotaCache();
+  assert.ok(synced, 'quota cache should exist after startup sync');
+  assert.equal(synced.groups[0].fiveHour.pct, 89);
+  assert.ok(synced.syncedAt > staleTime);
+  assert.equal(settingsClicks, 1);
+
+  // Subsequent ticks and hot-reload must not re-run startup sync
+  ui.refreshQuotaWidgets();
+  ui.removeCustomTheme({ hotReload: true });
+  assert.equal(ui.window.__AGY_STARTUP_QUOTA_SYNCED__, true);
+  assert.equal(settingsClicks, 1);
+
+  // Full stop/uninstall resets startup flag so a later re-enable syncs fresh quota
+  ui.removeCustomTheme({ hotReload: false });
+  assert.equal(ui.window.__AGY_STARTUP_QUOTA_SYNCED__, false);
+});
+
+test('startup quota sync skips when both quota HUD toggles are disabled', async () => {
+  const ui = renderer({ showQuotaSidebar: false, showQuotaTitlebar: false });
+  let clicked = false;
+  const settingsBtn = { parentElement: { insertBefore() {} }, click: () => { clicked = true; } };
+  ui.document.querySelector = (sel) => sel === '[data-testid="settings-button"]' ? settingsBtn : null;
+
+  ui.applyTheme({}, { initial: true, skipSave: true });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(clicked, false);
+});
+
+test('startup quota sync does not click Settings while user is typing in an editable input', async () => {
+  const ui = renderer();
+  let clicked = false;
+  const settingsBtn = { parentElement: { insertBefore() {} }, click: () => { clicked = true; } };
+  ui.document.createElement = () => ({ style: {}, dataset: {}, innerHTML: '', querySelector: () => null, remove() {} });
+  ui.document.querySelector = (sel) => sel === '[data-testid="settings-button"]' ? settingsBtn : null;
+  ui.document.activeElement = { tagName: 'TEXTAREA', isContentEditable: false };
+
+  ui.applyTheme({}, { initial: true, skipSave: true });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(clicked, false);
 });

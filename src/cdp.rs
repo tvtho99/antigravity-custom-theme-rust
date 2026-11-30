@@ -437,6 +437,21 @@ const QUOTA_EXTRACT_STEP_EXPR: &str = r#"(() => {
         return validGroups.length > 0 ? { syncedAt: now, plan, groups: validGroups } : null;
     }
 
+    const now = Date.now();
+    try {
+        const rawCached = localStorage.getItem('agy_quota_cache_v1');
+        if (rawCached && rawCached.length <= 65536) {
+            const cached = JSON.parse(rawCached);
+            if (cached && typeof cached.syncedAt === 'number'
+                && now >= cached.syncedAt
+                && now - cached.syncedAt < 8000
+                && Array.isArray(cached.groups)
+                && cached.groups.length > 0) {
+                return { state: 'ok', quota: cached };
+            }
+        }
+    } catch (e) {}
+
     if (document.head && !document.getElementById('agy-quota-sync-hide-style')) {
         const hideStyle = document.createElement('style');
         hideStyle.id = 'agy-quota-sync-hide-style';
@@ -444,14 +459,15 @@ const QUOTA_EXTRACT_STEP_EXPR: &str = r#"(() => {
         document.head.appendChild(hideStyle);
     }
 
-    const now = Date.now();
     const modal = document.querySelector('.settings-modal-container');
     if (!modal) {
-        const sidebar = document.querySelector('[data-testid="sidebar-split"] > :first-child');
-        const settingsBtn = sidebar && (
-            sidebar.querySelector('[data-testid="settings-button"]')
-            || Array.from(sidebar.querySelectorAll('button, a')).find((el) => (el.textContent || '').trim() === 'Settings')
-        );
+        const sidebar = document.querySelector('[data-testid="sidebar-split"] > :first-child')
+            || document.querySelector('aside, [data-sidebar="true"], .bg-sidebar');
+        const settingsBtn = document.querySelector('[data-testid="settings-button"]')
+            || (sidebar && (
+                (sidebar.querySelector && sidebar.querySelector('[data-testid="settings-button"]'))
+                || Array.from(sidebar.querySelectorAll ? sidebar.querySelectorAll('button, a') : []).find((el) => (el.textContent || '').trim() === 'Settings')
+            ));
         if (!settingsBtn) return { state: 'loading_shell' };
         if (!window.__AGY_BG_SETTINGS_CLICK_AT__ || now - window.__AGY_BG_SETTINGS_CLICK_AT__ > 1500) {
             window.__AGY_BG_SETTINGS_CLICK_AT__ = now;
@@ -592,19 +608,22 @@ fn refresh_quota_with_peer_check(
     let timeout = Duration::from_secs(2);
     let endpoint = format!("ws://127.0.0.1:{port}{token}");
     let mut browser = connect_ws_checked(&endpoint, port, timeout, &verify_peer)?;
-    let created = request_cdp(
-        &mut browser,
-        1,
-        "Target.createTarget",
-        quota_target_params(origin),
-        timeout,
-    )?;
-
-    let target_id = created["targetId"]
-        .as_str()
-        .ok_or("Missing quota target ID")?
-        .to_owned();
-    *active_target_slot.lock().unwrap() = Some(target_id.clone());
+    let target_id = {
+        let mut slot = active_target_slot.lock().unwrap();
+        let created = request_cdp(
+            &mut browser,
+            1,
+            "Target.createTarget",
+            quota_target_params(origin),
+            timeout,
+        )?;
+        let id = created["targetId"]
+            .as_str()
+            .ok_or("Missing quota target ID")?
+            .to_owned();
+        *slot = Some(id.clone());
+        id
+    };
 
     let mut page_ws: Option<WsClient> = None;
     let mut eval_id = 1u64;
@@ -913,6 +932,7 @@ mod tests {
         );
         assert_eq!(params["hidden"], true);
         assert_eq!(params["background"], true);
+        assert!(params.get("browserContextId").is_none());
     }
 
     #[test]

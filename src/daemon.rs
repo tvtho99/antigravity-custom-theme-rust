@@ -122,6 +122,22 @@ fn reschedule_quota_due(
     Some(current_due.unwrap_or(now))
 }
 
+fn reschedule_quota_on_session_attach(
+    current_due: Option<Instant>,
+    now: Instant,
+    enabled: bool,
+    session_changed: bool,
+    first_window_attached: bool,
+) -> Option<Instant> {
+    if !enabled {
+        return None;
+    }
+    if session_changed || first_window_attached {
+        return Some(now);
+    }
+    Some(current_due.unwrap_or(now))
+}
+
 struct ExecutionContext {
     id: u64,
     unique_id: String,
@@ -735,9 +751,13 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                                     !is_quota_sync_target(page, active_id.as_deref())
                                 });
                             }
-                            if last_session.as_deref() != Some(&info) {
+                            let session_changed = last_session.as_deref() != Some(&info);
+                            if session_changed {
                                 drop(close_all_sessions(&sessions));
+                                *shared.latest_quota.lock().unwrap() = None;
+                                last_quota_success_start = None;
                             }
+                            let had_sessions = !sessions.lock().unwrap().is_empty();
                             let info = Arc::new(info);
                             last_session = Some(Arc::clone(&info));
                             let ids: HashSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
@@ -751,15 +771,27 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                             for page in pages {
                                 spawn_session(page, Arc::clone(&info), Arc::clone(&shared));
                             }
+                            let has_attached = !sessions.lock().unwrap().is_empty();
+                            if has_attached {
+                                next_quota_due = reschedule_quota_on_session_attach(
+                                    next_quota_due,
+                                    Instant::now(),
+                                    quota_enabled,
+                                    session_changed,
+                                    !had_sessions,
+                                );
+                            }
                         }
                         Err(_) => {
                             last_session = None;
+                            *shared.latest_quota.lock().unwrap() = None;
                             drop(close_all_sessions(&sessions));
                         }
                     }
                 }
                 Ok(None) | Err(_) => {
                     if last_session.take().is_some() {
+                        *shared.latest_quota.lock().unwrap() = None;
                         drop(close_all_sessions(&sessions));
                         trim_working_set();
                     }
@@ -973,6 +1005,34 @@ mod tests {
                 Some(last_ok),
             ),
             Some(last_ok + Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn session_attach_wakes_quota_sync_immediately_on_startup_or_reopen() {
+        let base = Instant::now();
+        let now = base + Duration::from_secs(120);
+        let far_future = Some(base + Duration::from_secs(1800));
+
+        // Brand-new Antigravity session (port/PID changed or None -> Some) syncs immediately
+        assert_eq!(
+            reschedule_quota_on_session_attach(far_future, now, true, true, false),
+            Some(now)
+        );
+        // Reopening first window after all windows were closed syncs immediately
+        assert_eq!(
+            reschedule_quota_on_session_attach(far_future, now, true, false, true),
+            Some(now)
+        );
+        // Steady-state 3s scan with already-attached window preserves scheduled due time
+        assert_eq!(
+            reschedule_quota_on_session_attach(far_future, now, true, false, false),
+            far_future
+        );
+        // Disabled HUD stays disabled even on startup
+        assert_eq!(
+            reschedule_quota_on_session_attach(far_future, now, false, true, true),
+            None
         );
     }
 }
