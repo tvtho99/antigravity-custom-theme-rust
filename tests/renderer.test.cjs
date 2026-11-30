@@ -27,15 +27,26 @@ function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B
   };
   const prepared = source
     .replace('/*__THEMES_PLACEHOLDER__*/{}', JSON.stringify(themes))
-    .replace('  window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;', '  return { THEMES, applyTheme, getState, persistThemeConfig, readQuotaCache, removeCustomTheme, importThemeConfig, remoteImageUrl, renderThemePanels };');
+    .replace(
+      '  window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;',
+      '  return { THEMES, applyTheme, getState, persistThemeConfig, readQuotaCache, removeCustomTheme, importThemeConfig, remoteImageUrl, renderThemePanels, formatAge, syncQuotaFromSettingsUI, applyExternalQuotaCache: typeof applyExternalQuotaCache === "function" ? applyExternalQuotaCache : undefined };'
+    );
   let controls = new Map();
+  let optionLabels = new Map();
   const panel = {
     set innerHTML(markup) {
       for (const control of controls.values()) control.isConnected = false;
+      optionLabels = new Map(
+        Array.from(markup.matchAll(/<select[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g), ([, id, body]) => [
+          id,
+          Array.from(body.matchAll(/<option[^>]*value="([^"]+)"[^>]*>([^<]*)<\/option>/g), ([, val, text]) => [val, text]),
+        ])
+      );
       controls = new Map(Array.from(markup.matchAll(/id="([^"]+)"([^>]+)/g), ([, id, attributes]) => {
         const handlers = new Map();
         const control = {
           isConnected: true, style: {}, checked: /\bchecked\b/.test(attributes), hidden: /\bhidden\b/.test(attributes),
+          options: optionLabels.get(id) ?? [],
           focus() {},
           addEventListener: (event, handler) => handlers.set(event, handler),
           fire: (event) => handlers.get(event)({ target: control }),
@@ -52,7 +63,7 @@ function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B
     querySelectorAll: () => [],
     createElement: (tag) => tag === 'canvas'
       ? { getContext: () => ({ drawImage() {} }), toDataURL: () => imageData }
-      : { style: {} },
+      : { style: {}, remove() {} },
     head: { appendChild() {} },
   };
   class TestImage {
@@ -66,9 +77,10 @@ function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B
   };
   const api = vm.runInNewContext(prepared, {
     agyInitialConfig: initial, window, localStorage, document, URL, Blob, AbortController, Image: TestImage, atob,
-    fetch, setTimeout: (callback, delay) => delay === 200 ? setTimeout(callback, delay) : 0, clearTimeout,
+    KeyboardEvent: class KeyboardEvent { constructor(type, init = {}) { Object.assign(this, { type, ...init }); } },
+    fetch, setTimeout: (callback, delay) => delay <= 200 ? setTimeout(callback, Math.min(delay, 5)) : 0, clearTimeout,
   });
-  return { ...api, writes, requests, panel, style, confirmations, imageRequests, imageData };
+  return { ...api, window, document, writes, requests, panel, style, confirmations, imageRequests, imageData };
 }
 
 test('invalid config cannot write browser storage or invoke the daemon', () => {
@@ -307,4 +319,190 @@ test('composer omits bottom-left corner badge while keeping top sticker and user
   assert.match(css, /\.agy-user-bubble-frame::after\s*\{[^}]*background-image:\s*url\("/);
   assert.doesNotMatch(css, /\.surface-composer::after\s*\{[^}]*background-image:/);
   assert.match(css, /\.surface-composer::after\s*\{\s*display:\s*none\s*!important;\s*\}/);
+});
+
+test('Studio quota sync dropdown formats sub-minute intervals in seconds', () => {
+  const ui = renderer();
+  ui.renderThemePanels(ui.panel);
+  const select = ui.panel.querySelector('#agy-quota-sync-select');
+  assert.deepEqual(select.options, [
+    ['30', '30s'],
+    ['60', '1m'],
+    ['180', '3m'],
+    ['300', '5m'],
+    ['900', '15m'],
+    ['1800', '30m'],
+  ]);
+});
+
+test('formatAge reports sub-minute seconds instead of 0p truoc', () => {
+  const ui = renderer();
+  const now = Date.now();
+  assert.equal(ui.formatAge(now - 3_000), 'vừa xong');
+  assert.match(ui.formatAge(now - 50_000), /^\d+s trước$/);
+  assert.equal(ui.formatAge(now - 120_000), '2p trước');
+});
+
+test('background quota receiver updates storage, renders visible sidebar timestamp, and ignores stale snapshots', () => {
+  const ui = renderer();
+  assert.equal(typeof ui.window.__ANTIGRAVITY_RECEIVE_QUOTA__, 'function');
+
+  let mountedCard = null;
+  const settingsBtn = { parentElement: { insertBefore: (el) => { mountedCard = el; el.parentElement = settingsBtn.parentElement; } } };
+  const sidebar = { querySelector: (sel) => sel === '[data-testid="settings-button"]' ? settingsBtn : null, querySelectorAll: () => [] };
+  ui.document.querySelector = (sel) => sel === '[data-testid="sidebar-split"] > :first-child' ? sidebar : null;
+  ui.document.getElementById = (id) => id === 'agy-quota-sidebar-card' ? mountedCard : null;
+  ui.document.createElement = () => ({
+    style: {},
+    dataset: {},
+    innerHTML: '',
+    querySelector: () => null,
+    remove() { mountedCard = null; },
+  });
+
+  const firstSync = 1_764_500_000_000;
+  const payload = {
+    syncedAt: firstSync,
+    plan: 'Google AI Pro',
+    groups: [{ fullLabel: 'Gemini Models', fiveHour: { pct: 84, refreshAt: firstSync + 3_600_000 }, weekly: { pct: 92, refreshAt: null } }],
+  };
+  assert.equal(ui.window.__ANTIGRAVITY_RECEIVE_QUOTA__(payload), true);
+  assert.equal(ui.readQuotaCache().groups[0].fiveHour.pct, 84);
+  assert.ok(mountedCard, 'sidebar quota card should mount on receive');
+  assert.match(mountedCard.innerHTML, /id="agy-quota-sb-updated"/);
+  assert.match(mountedCard.innerHTML, /\d{2}:\d{2}:\d{2}/);
+
+  // Stale snapshot with older syncedAt must not overwrite newer cache
+  const stale = { ...payload, syncedAt: firstSync - 10_000, groups: [{ fullLabel: 'Gemini Models', fiveHour: { pct: 10, refreshAt: null } }] };
+  assert.equal(ui.window.__ANTIGRAVITY_RECEIVE_QUOTA__(stale), false);
+  assert.equal(ui.readQuotaCache().groups[0].fiveHour.pct, 84);
+
+  // Malformed payload is rejected
+  assert.equal(ui.window.__ANTIGRAVITY_RECEIVE_QUOTA__({ syncedAt: firstSync + 5000, plan: 'Pro', groups: [] }), false);
+});
+
+test('syncQuotaFromSettingsUI retries clicking asynchronously mounted Models tab and parses textContent without layout', async () => {
+  const ui = renderer();
+  let modalOpen = false;
+  let modelsTabReads = 0;
+  let modelsClicked = false;
+  let closeClicked = false;
+
+  const closeBtn = {
+    getAttribute: (name) => name === 'aria-label' ? 'Close' : null,
+    click: () => { closeClicked = true; modalOpen = false; },
+  };
+  const modelsTab = {
+    innerText: '', // empty innerText as in unlaid-out hidden background targets
+    textContent: ' Models ',
+    getAttribute: () => null,
+    dataset: {},
+    click: () => { modelsClicked = true; },
+  };
+  const makeLeaf = (text) => ({
+    children: [],
+    childNodes: [{ nodeType: 3, nodeValue: text }],
+    textContent: text,
+  });
+  const modal = {
+    parentElement: null,
+    innerText: '', // no layout innerText available
+    get textContent() {
+      return modelsClicked ? 'Models & Usage Your plan: Pro Gemini Models Five Hour Limit Remaining 77% Resets in 2h 15m' : 'General Settings';
+    },
+    get children() {
+      return modelsClicked ? [
+        makeLeaf('Your plan: Pro'),
+        makeLeaf('Gemini Models'),
+        makeLeaf('Five Hour Limit Remaining'),
+        makeLeaf('77%'),
+        makeLeaf('Resets in 2h 15m'),
+      ] : [makeLeaf('General Settings')];
+    },
+    childNodes: [],
+    querySelectorAll: (sel) => {
+      if (sel === 'button') return [closeBtn];
+      modelsTabReads += 1;
+      // Models tab mounts only on the 3rd poll tick
+      return modelsTabReads >= 3 ? [modelsTab] : [];
+    },
+  };
+  const settingsBtn = { click: () => { modalOpen = true; } };
+  const sidebar = {
+    querySelector: (sel) => sel === '[data-testid="settings-button"]' ? settingsBtn : null,
+    querySelectorAll: () => [],
+  };
+  ui.document.querySelector = (sel) => {
+    if (sel === '[data-testid="sidebar-split"] > :first-child') return sidebar;
+    if (sel === '.settings-modal-container') return modalOpen ? modal : null;
+    return null;
+  };
+  ui.document.hasFocus = () => false;
+  ui.document.dispatchEvent = () => {};
+  ui.window.dispatchEvent = () => {};
+
+  const ok = await ui.syncQuotaFromSettingsUI(false, { background: true });
+  assert.equal(ok, true);
+  assert.equal(modelsClicked, true);
+  assert.equal(closeClicked, true);
+  assert.equal(ui.readQuotaCache().groups[0].fiveHour.pct, 77);
+});
+
+test('standalone CDP quota step script executes cleanly across shell, modal, and quota states', () => {
+  const cdpRust = fs.readFileSync(path.join(__dirname, '..', 'src', 'cdp.rs'), 'utf8');
+  const match = cdpRust.match(/const QUOTA_EXTRACT_STEP_EXPR: &str = r#"([\s\S]*?)"#;/);
+  assert.ok(match, 'QUOTA_EXTRACT_STEP_EXPR must exist in src/cdp.rs');
+  const expr = match[1];
+
+  let shellReady = false;
+  let modalOpen = false;
+  let modelsOpen = false;
+  const saved = new Map();
+  const makeLeaf = (text) => ({ children: [], childNodes: [{ nodeType: 3, nodeValue: text }], textContent: text });
+
+  const settingsBtn = { click: () => { modalOpen = true; } };
+  const modelsTab = { innerText: '', textContent: 'Models', click: () => { modelsOpen = true; } };
+  const modal = {
+    innerText: '',
+    get textContent() { return modelsOpen ? 'Models & Usage' : 'General'; },
+    get children() {
+      return modelsOpen
+        ? [makeLeaf('Your plan: Google AI Ultra'), makeLeaf('Gemini Models'), makeLeaf('Five Hour Limit Remaining'), makeLeaf('63%'), makeLeaf('Resets in 1h 05m')]
+        : [makeLeaf('General')];
+    },
+    childNodes: [],
+    querySelectorAll: () => [modelsTab],
+  };
+  const sidebar = {
+    querySelector: (sel) => sel === '[data-testid="settings-button"]' && shellReady ? settingsBtn : null,
+    querySelectorAll: () => [],
+  };
+  const sandbox = {
+    window: {},
+    localStorage: { setItem: (k, v) => saved.set(k, v) },
+    document: {
+      head: { appendChild() {} },
+      getElementById: () => null,
+      createElement: () => ({ style: {} }),
+      querySelector: (sel) => {
+        if (sel === '.settings-modal-container') return modalOpen ? modal : null;
+        if (sel === '[data-testid="sidebar-split"] > :first-child') return shellReady ? sidebar : null;
+        return null;
+      },
+    },
+    Date,
+  };
+  sandbox.window = sandbox;
+
+  assert.equal(vm.runInNewContext(expr, sandbox).state, 'loading_shell');
+  shellReady = true;
+  assert.equal(vm.runInNewContext(expr, sandbox).state, 'opening_modal');
+  assert.equal(modalOpen, true);
+  assert.equal(vm.runInNewContext(expr, sandbox).state, 'clicked_models');
+  assert.equal(modelsOpen, true);
+  const done = vm.runInNewContext(expr, sandbox);
+  assert.equal(done.state, 'ok');
+  assert.equal(done.quota.plan, 'Google AI Ultra');
+  assert.equal(done.quota.groups[0].fiveHour.pct, 63);
+  assert.ok(saved.has('agy_quota_cache_v1'));
 });

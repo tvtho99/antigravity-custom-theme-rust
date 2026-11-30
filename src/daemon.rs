@@ -2,8 +2,8 @@ use crate::builder::{
     build_payload, read_bounded_file, BuildOptions, DEFAULT_MAX_DIM, MAX_PAYLOAD_BYTES,
 };
 use crate::cdp::{
-    connect_ws_checked, discover_session_pages, refresh_quota_in_background, CdpTarget,
-    REMOVE_THEME_EXPR,
+    connect_ws_checked, discover_session_pages, is_quota_sync_target, refresh_quota_in_background,
+    CdpTarget, REMOVE_THEME_EXPR,
 };
 use crate::config::{append_log, load_config, parse_config_patch, save_config_merge};
 use crate::daemon_control::DaemonLease;
@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 const MAX_SESSIONS: usize = 64;
 const DEFAULT_QUOTA_SYNC_SECONDS: u64 = 60;
+const RETRY_QUOTA_SYNC_SECONDS: u64 = 10;
 const INSTALL_ENGINE: &str = "agySaveThemeConfig";
 
 #[derive(Debug, Clone)]
@@ -37,14 +38,88 @@ struct Pending {
     reinject: bool,
     close: bool,
     patch: Map<String, Value>,
+    quota: Option<Value>,
 }
 
 type SessionMap = Arc<Mutex<HashMap<String, Arc<Mutex<Pending>>>>>;
+
+struct SessionShared {
+    paths: Arc<AppPaths>,
+    sessions: SessionMap,
+    commit_gate: Mutex<()>,
+    config_dirty: AtomicBool,
+    latest_quota: Mutex<Option<Value>>,
+    echo: bool,
+}
 
 fn queue_config_patch(sessions: &SessionMap, patch: &Map<String, Value>) {
     for queue in sessions.lock().unwrap().values() {
         queue.lock().unwrap().patch.extend(patch.clone());
     }
+}
+
+fn queue_quota_update(sessions: &SessionMap, quota: &Value) {
+    for queue in sessions.lock().unwrap().values() {
+        queue.lock().unwrap().quota = Some(quota.clone());
+    }
+}
+
+fn quota_hud_enabled(config: &Map<String, Value>) -> bool {
+    let sb = config
+        .get("showQuotaSidebar")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let tb = config
+        .get("showQuotaTitlebar")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    sb || tb
+}
+
+fn next_quota_due_after_run(
+    started_at: Instant,
+    finished_at: Instant,
+    interval: Duration,
+    succeeded: bool,
+) -> Instant {
+    if succeeded {
+        (started_at + interval).max(finished_at)
+    } else {
+        finished_at + Duration::from_secs(RETRY_QUOTA_SYNC_SECONDS).min(interval)
+    }
+}
+
+fn reschedule_quota_due(
+    current_due: Option<Instant>,
+    now: Instant,
+    old_enabled: bool,
+    new_enabled: bool,
+    old_interval: Duration,
+    new_interval: Duration,
+    last_success_start: Option<Instant>,
+) -> Option<Instant> {
+    if !new_enabled {
+        return None;
+    }
+    if !old_enabled {
+        return Some(now);
+    }
+    if new_interval < old_interval {
+        return Some(
+            last_success_start
+                .map(|t| (t + new_interval).max(now))
+                .unwrap_or(now),
+        );
+    }
+    if new_interval > old_interval {
+        return Some(
+            last_success_start
+                .map(|t| t + new_interval)
+                .or(current_due)
+                .unwrap_or(now),
+        );
+    }
+    Some(current_due.unwrap_or(now))
 }
 
 struct ExecutionContext {
@@ -138,16 +213,9 @@ fn compile_theme(
     )
 }
 
-fn spawn_session(
-    page: CdpTarget,
-    session: Arc<VerifiedSession>,
-    paths: Arc<AppPaths>,
-    sessions: SessionMap,
-    commit_gate: Arc<Mutex<()>>,
-    echo: bool,
-) {
+fn spawn_session(page: CdpTarget, session: Arc<VerifiedSession>, shared: Arc<SessionShared>) {
     let pending = Arc::new(Mutex::new(Pending::default()));
-    let mut map = sessions.lock().unwrap();
+    let mut map = shared.sessions.lock().unwrap();
     if map.len() >= MAX_SESSIONS || map.contains_key(&page.id) {
         return;
     }
@@ -155,29 +223,19 @@ fn spawn_session(
     drop(map);
     let id = page.id.clone();
     let worker_pending = Arc::clone(&pending);
-    let worker_map = Arc::clone(&sessions);
+    let worker_shared = Arc::clone(&shared);
     let worker = thread::Builder::new()
         .name("agy-cdp".into())
         .stack_size(256 * 1024)
         .spawn(move || {
-            if run_session_loop(
-                &page,
-                &session,
-                &paths,
-                &worker_map,
-                &worker_pending,
-                &commit_gate,
-                echo,
-            )
-            .is_err()
-            {
+            if run_session_loop(&page, &session, &worker_pending, &worker_shared).is_err() {
                 append_log(
-                    &paths.log_file,
+                    &worker_shared.paths.log_file,
                     "Verified CDP session closed or failed",
-                    echo,
+                    worker_shared.echo,
                 );
             }
-            let mut map = worker_map.lock().unwrap();
+            let mut map = worker_shared.sessions.lock().unwrap();
             if map
                 .get(&page.id)
                 .is_some_and(|current| Arc::ptr_eq(current, &worker_pending))
@@ -187,19 +245,18 @@ fn spawn_session(
             trim_working_set();
         });
     if worker.is_err() {
-        sessions.lock().unwrap().remove(&id);
+        shared.sessions.lock().unwrap().remove(&id);
     }
 }
 
 fn run_session_loop(
     page: &CdpTarget,
     session: &VerifiedSession,
-    paths: &AppPaths,
-    sessions: &SessionMap,
     pending: &Mutex<Pending>,
-    commit_gate: &Mutex<()>,
-    echo: bool,
+    shared: &SessionShared,
 ) -> Result<()> {
+    let paths = &shared.paths;
+    let echo = shared.echo;
     let mut ws = connect_ws_checked(
         &page.web_socket_debugger_url,
         session.port,
@@ -218,6 +275,7 @@ fn run_session_loop(
     let mut ready = false;
     let mut reinject = true;
     let mut config_patch = Map::new();
+    let mut quota_patch = shared.latest_quota.lock().unwrap().clone();
 
     loop {
         let changes = std::mem::take(&mut *pending.lock().unwrap());
@@ -247,6 +305,9 @@ fn run_session_loop(
         }
         reinject |= changes.reinject;
         config_patch.extend(changes.patch);
+        if let Some(quota) = changes.quota {
+            quota_patch = Some(quota);
+        }
         if let Some(context) = context.as_ref() {
             if active != Some(context.id) {
                 binding = Some(send(
@@ -285,6 +346,17 @@ fn run_session_loop(
                     "return window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__?.(value, {skipSave: true});",
                     Value::Object(std::mem::take(&mut config_patch)),
                 )?;
+            }
+            if ready {
+                if let Some(quota) = quota_patch.take() {
+                    call(
+                        &mut ws,
+                        &mut next,
+                        context,
+                        "return window.__ANTIGRAVITY_RECEIVE_QUOTA__?.(value) ?? false;",
+                        quota,
+                    )?;
+                }
             }
         }
 
@@ -362,7 +434,11 @@ fn run_session_loop(
                             .and_then(Value::as_bool)
                             == Some(true);
                         injection = None;
-                        if !ready {
+                        if ready {
+                            if quota_patch.is_none() {
+                                quota_patch = shared.latest_quota.lock().unwrap().clone();
+                            }
+                        } else {
                             append_log(
                                 &paths.log_file,
                                 "Antigravity did not acknowledge theme injection",
@@ -385,6 +461,7 @@ fn run_session_loop(
                         compilation = None;
                         injection = None;
                         ready = false;
+                        quota_patch = shared.latest_quota.lock().unwrap().clone();
                     }
                     Some("Runtime.executionContextDestroyed") => {
                         let old = params["executionContextId"].as_u64();
@@ -395,6 +472,7 @@ fn run_session_loop(
                             compilation = None;
                             injection = None;
                             ready = false;
+                            quota_patch = shared.latest_quota.lock().unwrap().clone();
                         }
                     }
                     Some("Runtime.executionContextCreated") => {
@@ -417,9 +495,10 @@ fn run_session_loop(
                         let Ok(patch) = parse_config_patch(raw) else {
                             continue;
                         };
-                        let _commit = commit_gate.lock().unwrap();
+                        let _commit = shared.commit_gate.lock().unwrap();
                         if save_config_merge(&paths.config_json, &patch).is_ok() {
-                            queue_config_patch(sessions, &patch);
+                            queue_config_patch(&shared.sessions, &patch);
+                            shared.config_dirty.store(true, Ordering::Release);
                         } else {
                             append_log(&paths.log_file, "Could not save theme configuration", echo);
                         }
@@ -457,7 +536,14 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
 
     let paths = Arc::new(opts.paths);
     let sessions: SessionMap = Arc::new(Mutex::new(HashMap::new()));
-    let commit_gate = Arc::new(Mutex::new(()));
+    let shared = Arc::new(SessionShared {
+        paths: Arc::clone(&paths),
+        sessions: Arc::clone(&sessions),
+        commit_gate: Mutex::new(()),
+        config_dirty: AtomicBool::new(false),
+        latest_quota: Mutex::new(None),
+        echo: opts.echo_stdout,
+    });
 
     append_log(
         &paths.log_file,
@@ -476,10 +562,13 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
     let mut last_engine_stamp = file_stamp(&paths.engine_js);
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     let mut last_config_stamp = file_stamp(&paths.config_json);
-    let mut quota_interval =
-        quota_sync_interval(&load_config(&paths.config_json).unwrap_or_default());
-    let mut last_quota_sync = None::<Instant>;
-    let mut quota_sync: Option<thread::JoinHandle<()>> = None;
+    let initial_config = load_config(&paths.config_json).unwrap_or_default();
+    let mut quota_interval = quota_sync_interval(&initial_config);
+    let mut quota_enabled = quota_hud_enabled(&initial_config);
+    let mut next_quota_due = quota_enabled.then(Instant::now);
+    let mut last_quota_success_start = None::<Instant>;
+    let active_quota_target: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let mut quota_sync: Option<(Instant, thread::JoinHandle<Result<Option<Value>>>)> = None;
 
     // Trim initial startup pages immediately so idle RAM starts minimal.
     trim_working_set();
@@ -535,6 +624,62 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
             }
         }
 
+        // Reap finished background quota worker immediately so live windows update within <=150ms.
+        if quota_sync
+            .as_ref()
+            .is_some_and(|(_, worker)| worker.is_finished())
+        {
+            if let Some((started_at, worker)) = quota_sync.take() {
+                let finished_at = Instant::now();
+                let mut succeeded = false;
+                match worker.join() {
+                    Ok(Ok(Some(quota))) => {
+                        succeeded = true;
+                        last_quota_success_start = Some(started_at);
+                        *shared.latest_quota.lock().unwrap() = Some(quota.clone());
+                        queue_quota_update(&sessions, &quota);
+                        if !SHUTDOWN.load(Ordering::Relaxed) {
+                            append_log(
+                                &paths.log_file,
+                                "Gemini quota synced in the background.",
+                                opts.echo_stdout,
+                            );
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        if !SHUTDOWN.load(Ordering::Relaxed) {
+                            append_log(
+                                &paths.log_file,
+                                "Background Gemini quota sync found no quota.",
+                                opts.echo_stdout,
+                            );
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        if !SHUTDOWN.load(Ordering::Relaxed) {
+                            append_log(
+                                &paths.log_file,
+                                &format!("Background Gemini quota sync failed: {error}"),
+                                opts.echo_stdout,
+                            );
+                        }
+                    }
+                    Err(_) => {
+                        if !SHUTDOWN.load(Ordering::Relaxed) {
+                            append_log(
+                                &paths.log_file,
+                                "Background Gemini quota sync worker panicked.",
+                                opts.echo_stdout,
+                            );
+                        }
+                    }
+                }
+                next_quota_due = quota_enabled.then(|| {
+                    next_quota_due_after_run(started_at, finished_at, quota_interval, succeeded)
+                });
+            }
+        }
+
         // Adaptive scan cadence: 3s once already attached to active pages, 1.5s while discovering, 2.5s when closed.
         let has_sessions = !sessions.lock().unwrap().is_empty();
         let scan_interval = if has_sessions {
@@ -545,19 +690,51 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
             Duration::from_millis(2500)
         };
 
-        if last_scan.elapsed() >= scan_interval {
-            last_scan = Instant::now();
+        let scan_due = last_scan.elapsed() >= scan_interval;
+        let dirty = shared.config_dirty.swap(false, Ordering::AcqRel);
+        let reload_cfg = if dirty {
+            last_config_stamp = file_stamp(&paths.config_json);
+            true
+        } else if scan_due {
             let config_stamp = file_stamp(&paths.config_json);
-            if config_stamp != last_config_stamp {
+            let changed = config_stamp != last_config_stamp;
+            if changed {
                 last_config_stamp = config_stamp;
-                if let Ok(config) = load_config(&paths.config_json) {
-                    quota_interval = quota_sync_interval(&config);
-                }
             }
+            changed
+        } else {
+            false
+        };
+        if reload_cfg {
+            if let Ok(config) = load_config(&paths.config_json) {
+                let new_enabled = quota_hud_enabled(&config);
+                let new_interval = quota_sync_interval(&config);
+                next_quota_due = reschedule_quota_due(
+                    next_quota_due,
+                    Instant::now(),
+                    quota_enabled,
+                    new_enabled,
+                    quota_interval,
+                    new_interval,
+                    last_quota_success_start,
+                );
+                quota_enabled = new_enabled;
+                quota_interval = new_interval;
+            }
+        }
+
+        if scan_due {
+            last_scan = Instant::now();
             match read_verified_session(&paths) {
                 Ok(Some(info)) => {
                     match discover_session_pages(&info, Duration::from_millis(2500)) {
-                        Ok(pages) => {
+                        Ok(mut pages) => {
+                            {
+                                let active_id = active_quota_target.lock().unwrap().clone();
+                                pages.retain(|page| {
+                                    !is_quota_sync_target(page, active_id.as_deref())
+                                });
+                            }
                             if last_session.as_deref() != Some(&info) {
                                 drop(close_all_sessions(&sessions));
                             }
@@ -571,53 +748,8 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                                 queue.lock().unwrap().close = true;
                                 false
                             });
-                            if quota_sync
-                                .as_ref()
-                                .is_some_and(thread::JoinHandle::is_finished)
-                            {
-                                if let Some(worker) = quota_sync.take() {
-                                    let _ = worker.join();
-                                }
-                            }
-                            if quota_sync.is_none()
-                                && !pages.is_empty()
-                                && last_quota_sync
-                                    .is_none_or(|last| last.elapsed() >= quota_interval)
-                            {
-                                last_quota_sync = Some(Instant::now());
-                                let session = Arc::clone(&info);
-                                let paths = Arc::clone(&paths);
-                                let echo = opts.echo_stdout;
-                                quota_sync = Some(thread::spawn(move || {
-                                    let result = refresh_quota_in_background(&session, || {
-                                        SHUTDOWN.load(Ordering::Relaxed)
-                                    });
-                                    if !SHUTDOWN.load(Ordering::Relaxed) {
-                                        let message = match result {
-                                            Ok(true) => {
-                                                "Gemini quota synced in the background.".into()
-                                            }
-                                            Ok(false) => {
-                                                "Background Gemini quota sync found no quota."
-                                                    .into()
-                                            }
-                                            Err(error) => format!(
-                                                "Background Gemini quota sync failed: {error}"
-                                            ),
-                                        };
-                                        append_log(&paths.log_file, &message, echo);
-                                    }
-                                }));
-                            }
                             for page in pages {
-                                spawn_session(
-                                    page,
-                                    Arc::clone(&info),
-                                    Arc::clone(&paths),
-                                    Arc::clone(&sessions),
-                                    Arc::clone(&commit_gate),
-                                    opts.echo_stdout,
-                                );
+                                spawn_session(page, Arc::clone(&info), Arc::clone(&shared));
                             }
                         }
                         Err(_) => {
@@ -635,6 +767,23 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
             }
         }
 
+        if quota_enabled
+            && quota_sync.is_none()
+            && !sessions.lock().unwrap().is_empty()
+            && next_quota_due.is_some_and(|due| Instant::now() >= due)
+        {
+            if let Some(session) = last_session.as_ref().cloned() {
+                let started_at = Instant::now();
+                let target_slot = Arc::clone(&active_quota_target);
+                let worker = thread::spawn(move || {
+                    refresh_quota_in_background(&session, &target_slot, || {
+                        SHUTDOWN.load(Ordering::Relaxed)
+                    })
+                });
+                quota_sync = Some((started_at, worker));
+            }
+        }
+
         thread::sleep(Duration::from_millis(150));
     }
 
@@ -645,7 +794,7 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         opts.echo_stdout,
     );
     let closing = close_all_sessions(&sessions);
-    if let Some(worker) = quota_sync {
+    if let Some((_, worker)) = quota_sync {
         let _ = worker.join();
     }
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -706,5 +855,124 @@ mod tests {
         event["auxData"]["frameId"] = json!("top");
         event["origin"] = json!("https://127.0.0.1:4001");
         assert!(matching_top_context(&event, Some("top"), allowed).is_none());
+    }
+
+    #[test]
+    fn broadcasts_quota_updates_to_all_attached_windows() {
+        let first = Arc::new(Mutex::new(Pending::default()));
+        let second = Arc::new(Mutex::new(Pending::default()));
+        let sessions = Arc::new(Mutex::new(HashMap::from([
+            ("first".into(), Arc::clone(&first)),
+            ("second".into(), Arc::clone(&second)),
+        ])));
+        let sample = json!({"syncedAt": 123, "plan": "Pro", "groups": []});
+
+        queue_quota_update(&sessions, &sample);
+
+        for pending in [first, second] {
+            assert_eq!(pending.lock().unwrap().quota, Some(sample.clone()));
+        }
+    }
+
+    #[test]
+    fn quota_hud_enabled_respects_sidebar_and_titlebar_toggles() {
+        assert!(quota_hud_enabled(&Map::new()));
+        assert!(quota_hud_enabled(
+            json!({"showQuotaSidebar": true, "showQuotaTitlebar": false})
+                .as_object()
+                .unwrap()
+        ));
+        assert!(quota_hud_enabled(
+            json!({"showQuotaSidebar": false, "showQuotaTitlebar": true})
+                .as_object()
+                .unwrap()
+        ));
+        assert!(!quota_hud_enabled(
+            json!({"showQuotaSidebar": false, "showQuotaTitlebar": false})
+                .as_object()
+                .unwrap()
+        ));
+    }
+
+    #[test]
+    fn scheduler_retries_sooner_on_failure_and_advances_without_drift_on_success() {
+        let t0 = Instant::now();
+        let finished = t0 + Duration::from_secs(2);
+        let interval = Duration::from_secs(30);
+
+        // Success anchors to started_at + 30s (not finished + 30s = 32s)
+        assert_eq!(
+            next_quota_due_after_run(t0, finished, interval, true),
+            t0 + Duration::from_secs(30)
+        );
+        // Failure retries after 10s instead of full 30m interval
+        assert_eq!(
+            next_quota_due_after_run(t0, finished, Duration::from_secs(1800), false),
+            finished + Duration::from_secs(10)
+        );
+    }
+
+    #[test]
+    fn reschedule_quota_due_wakes_immediately_when_interval_shortened_or_hud_reenabled() {
+        let base = Instant::now();
+        let last_ok = base;
+        let now = base + Duration::from_secs(45);
+
+        // Turning off both HUD toggles disables timer
+        assert_eq!(
+            reschedule_quota_due(
+                Some(base + Duration::from_secs(60)),
+                now,
+                true,
+                false,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                Some(last_ok),
+            ),
+            None
+        );
+
+        // Re-enabling HUD triggers immediate sync
+        assert_eq!(
+            reschedule_quota_due(
+                None,
+                now,
+                false,
+                true,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                Some(last_ok),
+            ),
+            Some(now)
+        );
+
+        // Shortening 300s -> 30s after 45s elapsed triggers immediate sync
+        assert_eq!(
+            reschedule_quota_due(
+                Some(base + Duration::from_secs(300)),
+                now,
+                true,
+                true,
+                Duration::from_secs(300),
+                Duration::from_secs(30),
+                Some(last_ok),
+            ),
+            Some(now)
+        );
+
+        // Shortening 60s -> 30s after 10s elapsed schedules at last_ok + 30s
+        let early_now = base + Duration::from_secs(10);
+        assert_eq!(
+            reschedule_quota_due(
+                Some(base + Duration::from_secs(60)),
+                early_now,
+                true,
+                true,
+                Duration::from_secs(60),
+                Duration::from_secs(30),
+                Some(last_ok),
+            ),
+            Some(last_ok + Duration::from_secs(30))
+        );
     }
 }

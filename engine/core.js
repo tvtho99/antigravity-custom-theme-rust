@@ -1696,6 +1696,7 @@
   }
 
   window.__ANTIGRAVITY_REMOVE_CUSTOM_THEME__?.({ hotReload: true });
+  window.__ANTIGRAVITY_RECEIVE_QUOTA__ = applyExternalQuotaCache;
   window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;
   window.__ANTIGRAVITY_REMOVE_CUSTOM_THEME__ = removeCustomTheme;
   window.__ANTIGRAVITY_OPEN_THEME_MODAL__ = openCustomThemeModal;
@@ -1785,7 +1786,7 @@
               <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; white-space: nowrap;">
                 Quota Sync
                 <select id="agy-quota-sync-select" name="quotaSyncSeconds" style="color-scheme: dark; background: rgba(15, 23, 42, 0.85); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 7px; padding: 3px 6px; font-size: 12px; cursor: pointer;">
-                  ${QUOTA_SYNC_INTERVALS.map(seconds => `<option value="${seconds}" ${st.quotaSyncSeconds === seconds ? 'selected' : ''}>${seconds / 60}m</option>`).join('')}
+                  ${QUOTA_SYNC_INTERVALS.map(seconds => `<option value="${seconds}" ${st.quotaSyncSeconds === seconds ? 'selected' : ''}>${seconds < 60 ? `${seconds}s` : `${seconds / 60}m`}</option>`).join('')}
                 </select>
               </label>
               <label title="Ẩn Automations, Customizations & Custom theme ở sidebar để mở rộng danh sách Project" style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #d4d4d8; cursor: pointer;">
@@ -2784,11 +2785,19 @@
   function formatAge(syncedAt) {
     if (!syncedAt) return '';
     const diffSec = Math.max(0, Math.floor((Date.now() - syncedAt) / 1000));
-    if (diffSec < 45) return 'vừa xong';
+    if (diffSec < 10) return 'vừa xong';
+    if (diffSec < 60) return `${diffSec}s trước`;
     const m = Math.floor(diffSec / 60);
     if (m < 60) return `${m}p trước`;
     const h = Math.floor(m / 60);
     return `${h}h trước`;
+  }
+
+  function formatSyncStamp(syncedAt) {
+    if (!syncedAt) return '';
+    const d = new Date(syncedAt);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
   function shortGroupMeta(fullLabel) {
@@ -2891,6 +2900,50 @@
     return { syncedAt: now, plan, groups: validGroups };
   }
 
+  function collectDomTextLines(root) {
+    if (!root) return '';
+    const out = [];
+    const stack = [root];
+    let visited = 0;
+    while (stack.length > 0 && visited < 1500) {
+      const node = stack.pop();
+      visited += 1;
+      if (!node) continue;
+      const children = node.children ? Array.from(node.children) : [];
+      if (children.length === 0) {
+        const leaf = (node.textContent || '').trim();
+        if (leaf) out.push(leaf);
+        continue;
+      }
+      const hasDirectText = node.childNodes
+        && Array.from(node.childNodes).some((c) => c && c.nodeType === 3 && (c.nodeValue || '').trim());
+      if (hasDirectText) {
+        const merged = (node.textContent || '').trim();
+        if (merged && merged.length <= 96) out.push(merged);
+      }
+      for (let i = children.length - 1; i >= 0; i--) {
+        stack.push(children[i]);
+      }
+    }
+    return out.join('\n');
+  }
+
+  function extractQuotaFromModal(modal) {
+    if (!modal) return null;
+    const fromLayout = parseQuotaFromModalText(modal.innerText || '');
+    if (fromLayout) return fromLayout;
+    return parseQuotaFromModalText(collectDomTextLines(modal));
+  }
+
+  function applyExternalQuotaCache(data) {
+    if (removed || !validateQuotaCache(data)) return false;
+    const current = readQuotaCache();
+    if (current && current.syncedAt > data.syncedAt) return false;
+    if (!saveQuotaCache(data)) return false;
+    refreshQuotaWidgets();
+    return true;
+  }
+
   function findSidebarSettingsButton() {
     const sidebar = document.querySelector('[data-testid="sidebar-split"] > :first-child');
     if (!sidebar) return null;
@@ -2908,9 +2961,9 @@
     if (!modal) return;
     const now = Date.now();
     if (now - (window.__AGY_QUOTA_LAST_PASSIVE__ || 0) < 1800) return;
-    const text = modal.innerText || '';
+    const text = modal.innerText || modal.textContent || '';
     if (!/Models\s*&\s*Usage/i.test(text)) return;
-    const parsed = parseQuotaFromModalText(text);
+    const parsed = extractQuotaFromModal(modal);
     if (parsed) {
       window.__AGY_QUOTA_LAST_PASSIVE__ = now;
       saveQuotaCache(parsed);
@@ -2961,9 +3014,9 @@
         modal = document.querySelector('.settings-modal-container');
         if (modal) break;
         await sleep(50);
-        if (signal.aborted) return;
+        if (signal.aborted) return false;
       }
-      if (!modal) return;
+      if (!modal) return false;
 
       if (!openVisibleOnly && !wasAlreadyOpen && modal.parentElement && modal.parentElement !== document.body) {
         hiddenWrapper = modal.parentElement;
@@ -2973,23 +3026,39 @@
         hiddenWrapper.style.pointerEvents = 'none';
       }
 
-      const modelsTab = Array.from(modal.querySelectorAll('button, [role="tab"], a'))
-        .find(b => /^Models$/i.test((b.innerText || '').trim()));
-      if (modelsTab) {
-        modelsTab.click();
-      }
+      let clickedModels = false;
+      const tryClickModelsTab = (curModal) => {
+        if (clickedModels || !curModal) return clickedModels;
+        const modelsTab = Array.from(curModal.querySelectorAll('button, [role="tab"], a'))
+          .find(b => /^Models$/i.test((b.textContent || b.innerText || '').trim()));
+        if (modelsTab) {
+          modelsTab.click();
+          clickedModels = true;
+        }
+        return clickedModels;
+      };
+
+      tryClickModelsTab(modal);
 
       if (openVisibleOnly) {
-        return;
+        for (let i = 0; !clickedModels && i < 20; i++) {
+          await sleep(50);
+          if (signal.aborted) return false;
+          const curModal = document.querySelector('.settings-modal-container');
+          if (!curModal || tryClickModelsTab(curModal)) break;
+        }
+        return false;
       }
 
       let captured = null;
-      for (let i = 0; i < 32; i++) {
+      const maxPolls = background ? 60 : 40;
+      for (let i = 0; i < maxPolls; i++) {
         await sleep(75);
-        if (signal.aborted) return;
+        if (signal.aborted) return false;
         const curModal = document.querySelector('.settings-modal-container');
         if (!curModal) break;
-        captured = parseQuotaFromModalText(curModal.innerText || '');
+        tryClickModelsTab(curModal);
+        captured = extractQuotaFromModal(curModal);
         if (captured) break;
       }
 
@@ -3006,7 +3075,7 @@
           if (closeBtn) closeBtn.click();
           for (let w = 0; w < 12; w++) {
             await sleep(50);
-            if (signal.aborted) return;
+            if (signal.aborted) return false;
             if (!document.querySelector('.settings-modal-container')) break;
             if (w === 3) {
               const esc = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true });
@@ -3361,7 +3430,7 @@
               <span style="font-size:12.5px;font-weight:750;letter-spacing:0.8px;color:${titleCol};">GEMINI QUOTA</span>
               ${badge ? `<span style="font-size:9.5px;padding:1px 6px;border-radius:999px;background:${mainTheme.glow};color:${mainTheme.primary};border:1px solid ${mainTheme.borderColor};font-weight:700;letter-spacing:0.4px;">${motif.sym1} ${escapeHtml(badge.toUpperCase())}</span>` : ''}
             </div>
-            <span style="font-size:10px;color:${mutedCol};">${cache ? formatAge(cache.syncedAt) : ''}</span>
+            <span style="font-size:10px;color:${mutedCol};font-variant-numeric:tabular-nums;">${cache ? `${formatAge(cache.syncedAt)} · ${formatSyncStamp(cache.syncedAt)}` : ''}</span>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:10px;color:${mutedCol};padding-left:2px;">
             <span>Theme: <strong style="color:${mainTheme.primary};font-weight:650;">${escapeHtml(st.themeName)}</strong></span>
@@ -3485,8 +3554,11 @@
         </div>
         ` : ''}
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:7px;padding-top:5px;border-top:1px solid ${isLight ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.08)'};font-size:9.5px;color:${mutedCol};">
-          <span title="Theme: ${escapeHtml(st.themeName)} • Cập nhật ${formatAge(cache.syncedAt)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${motif.sym1} ${escapeHtml(motif.shortName)}</span>
-          <button id="agy-quota-sb-models" type="button" style="background:transparent;border:none;color:${mainTheme.primary};font-size:10px;font-weight:650;cursor:pointer;padding:0;flex-shrink:0;">Models ↗</button>
+          <span title="Theme: ${escapeHtml(st.themeName)} • Cập nhật ${formatAge(cache.syncedAt)} (${formatSyncStamp(cache.syncedAt)})" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${motif.sym1} ${escapeHtml(motif.shortName)}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+            <span id="agy-quota-sb-updated" title="Đồng bộ lúc ${formatSyncStamp(cache.syncedAt)} (${formatAge(cache.syncedAt)})" style="font-variant-numeric:tabular-nums;opacity:0.88;">↻ ${formatSyncStamp(cache.syncedAt)}</span>
+            <button id="agy-quota-sb-models" type="button" style="background:transparent;border:none;color:${mainTheme.primary};font-size:10px;font-weight:650;cursor:pointer;padding:0;flex-shrink:0;">Models ↗</button>
+          </span>
         </div>
       `;
     }

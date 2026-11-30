@@ -606,10 +606,16 @@ mod tests {
         fs::write(worktree.join("engine").join("core.js"), b"").unwrap();
 
         let prev = env::var_os("AGY_THEME_SOURCE_DIR");
-        env::set_var("AGY_THEME_SOURCE_DIR", fs::canonicalize(&inherited).unwrap());
+        env::set_var(
+            "AGY_THEME_SOURCE_DIR",
+            fs::canonicalize(&inherited).unwrap(),
+        );
 
         let wt_paths = AppPaths::discover(Some(&worktree));
-        assert_eq!(wt_paths.themes_json, wt_paths.root.join("themes").join("themes.json"));
+        assert_eq!(
+            wt_paths.themes_json,
+            wt_paths.root.join("themes").join("themes.json")
+        );
 
         let rt_paths = AppPaths::discover(Some(&runtime_only));
         assert_eq!(

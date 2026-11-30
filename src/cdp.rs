@@ -302,77 +302,442 @@ fn request_cdp(
     Err(format!("{method} timed out or disconnected").into())
 }
 
-fn quota_target_params(origin: &str) -> Value {
-    json!({ "url": format!("{origin}/"), "hidden": true, "background": true })
-}
+pub(crate) const QUOTA_SYNC_HASH: &str = "#agy-quota-sync";
+const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
-pub(crate) fn refresh_quota_in_background(
-    session: &VerifiedSession,
-    stop_requested: impl Fn() -> bool,
-) -> Result<bool> {
-    let origin = session
-        .origin()
-        .ok_or("Antigravity origin was not verified")?;
-    let timeout = Duration::from_secs(2);
-    let endpoint = format!("ws://127.0.0.1:{}{}", session.port, session.token);
-    let mut browser = connect_ws_checked(&endpoint, session.port, timeout, |stream| {
-        session.verify_peer(stream)
-    })?;
-    let created = request_cdp(
-        &mut browser,
-        1,
-        "Target.createTarget",
-        quota_target_params(origin),
-        timeout,
-    )?;
-    let target_id = created["targetId"]
-        .as_str()
-        .ok_or("Missing quota target ID")?;
+const QUOTA_EXTRACT_STEP_EXPR: &str = r#"(() => {
+    function parseDurationMs(str) {
+        if (!str) return null;
+        const s = String(str).toLowerCase();
+        if (/less than\s+1\s+min|<\s*1\s*min/i.test(s)) return 30000;
+        let totalMs = 0;
+        let matched = false;
+        const patterns = [
+            [/(\d+)\s*d(?:ays?)?/g, 86400000],
+            [/(\d+)\s*h(?:ours?|rs?)?/g, 3600000],
+            [/(\d+)\s*m(?:in(?:ute)?s?)?/g, 60000],
+            [/(\d+)\s*s(?:ec(?:ond)?s?)?/g, 1000],
+        ];
+        for (const [re, mult] of patterns) {
+            let m;
+            while ((m = re.exec(s)) !== null) {
+                totalMs += parseInt(m[1], 10) * mult;
+                matched = true;
+            }
+        }
+        return matched && totalMs > 0 ? totalMs : null;
+    }
 
-    let result = (|| {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while !stop_requested() {
-            let Ok(remaining) = time_remaining(deadline) else {
-                return Err("Quota renderer did not become ready".into());
-            };
-            let targets = fetch_targets_checked(session.port, remaining.min(timeout), |stream| {
-                session.verify_peer(stream)
-            })?;
-            if let Some(page) =
-                filter_session_pages(targets, session.port, |url| session.allows_url(url))
-                    .into_iter()
-                    .find(|page| page.id == target_id)
-            {
-                let result = evaluate_verified(
-                    session,
-                    &page,
-                    r#"(async () => {
-                        const sync = window.__ANTIGRAVITY_SYNC_QUOTA__;
-                        if (typeof sync !== 'function') return 'loading';
-                        return await sync(false, {background: true}) ?? false;
-                    })()"#,
-                    remaining.min(Duration::from_secs(6)),
-                )?;
-                if result != "loading" {
-                    return Ok(result == true);
+    function shortGroupMeta(fullLabel) {
+        const clean = String(fullLabel || '').trim();
+        if (/gemini/i.test(clean)) return { label: 'Gemini', tag: 'G' };
+        if (/claude|gpt/i.test(clean)) return { label: 'Claude/GPT', tag: 'C' };
+        const stripped = clean.replace(/\s*models?\s*$/i, '').trim() || clean;
+        return { label: stripped.slice(0, 14), tag: (stripped[0] || 'M').toUpperCase() };
+    }
+
+    function collectDomTextLines(root) {
+        if (!root) return '';
+        const out = [];
+        const stack = [root];
+        let visited = 0;
+        while (stack.length > 0 && visited < 1500) {
+            const node = stack.pop();
+            visited += 1;
+            if (!node) continue;
+            const children = node.children ? Array.from(node.children) : [];
+            if (children.length === 0) {
+                const leaf = (node.textContent || '').trim();
+                if (leaf) out.push(leaf);
+                continue;
+            }
+            const hasDirectText = node.childNodes
+                && Array.from(node.childNodes).some((c) => c && c.nodeType === 3 && (c.nodeValue || '').trim());
+            if (hasDirectText) {
+                const merged = (node.textContent || '').trim();
+                if (merged && merged.length <= 96) out.push(merged);
+            }
+            for (let i = children.length - 1; i >= 0; i--) {
+                stack.push(children[i]);
+            }
+        }
+        return out.join('\n');
+    }
+
+    function parseQuotaFromModalText(rawText) {
+        if (!rawText || !/(Weekly|Five Hour)\s+Limit\s+Remaining/i.test(rawText) || rawText.length > 65536) {
+            return null;
+        }
+        const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        let plan = '';
+        for (const l of lines) {
+            const pm = l.match(/^Your plan:\s*(.+)$/i);
+            if (pm) {
+                plan = pm[1].trim();
+                break;
+            }
+        }
+        const isLikelyHeading = (line) => {
+            if (!line || line.length > 44) return false;
+            if (/^(\d{1,3}|<\s*1)\s*%$/.test(line)) return false;
+            if (/^(Weekly|Five Hour)\s+Limit/i.test(line)) return false;
+            if (/^You have\b|^When toggled|^Manage your|^Your plan|^Enable AI|^Choose the|^Plans the|^Carries out/i.test(line)) return false;
+            if (/^(High|Medium|Low|XHigh|Models|Settings|Plan|Model Credits|Orchestrator Settings)$/i.test(line)) return false;
+            return /model/i.test(line);
+        };
+        const groups = [];
+        let currentGroup = null;
+        const now = Date.now();
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (isLikelyHeading(line)) {
+                const meta = shortGroupMeta(line);
+                currentGroup = { fullLabel: line, label: meta.label, tag: meta.tag, weekly: null, fiveHour: null };
+                groups.push(currentGroup);
+                continue;
+            }
+            const isWeekly = /^Weekly Limit Remaining$/i.test(line);
+            const isFiveHour = /^Five Hour Limit Remaining$/i.test(line);
+            if (!isWeekly && !isFiveHour) continue;
+            if (!currentGroup) {
+                const prev = i > 0 ? lines[i - 1] : 'Models';
+                const meta = shortGroupMeta(prev);
+                currentGroup = { fullLabel: prev, label: meta.label, tag: meta.tag, weekly: null, fiveHour: null };
+                groups.push(currentGroup);
+            }
+            let pct = null;
+            let refreshAt = null;
+            let rawRefresh = '';
+            for (let j = i + 1; j < Math.min(lines.length, i + 5); j++) {
+                const next = lines[j];
+                if (isLikelyHeading(next) || /^(Weekly|Five Hour)\s+Limit\s+Remaining$/i.test(next)) break;
+                const pctMatch = next.match(/^(?:<\s*)?(\d{1,3})\s*%$/);
+                if (pctMatch) {
+                    pct = next.startsWith('<') ? 0 : Math.min(100, Math.max(0, parseInt(pctMatch[1], 10)));
+                    continue;
+                }
+                const refMatch = next.match(/(?:refresh|resets?)\s+in\s+([^.\n]+)/i);
+                if (refMatch) {
+                    rawRefresh = refMatch[1].trim();
+                    const durMs = parseDurationMs(rawRefresh);
+                    if (durMs) refreshAt = now + durMs;
                 }
             }
-            thread::sleep(Duration::from_millis(300));
+            if (pct !== null) {
+                const entry = { pct, refreshAt, rawRefresh };
+                if (isWeekly) currentGroup.weekly = entry;
+                else currentGroup.fiveHour = entry;
+            }
         }
-        Ok(false)
+        const validGroups = groups.filter((g) => g.weekly || g.fiveHour);
+        return validGroups.length > 0 ? { syncedAt: now, plan, groups: validGroups } : null;
+    }
+
+    if (document.head && !document.getElementById('agy-quota-sync-hide-style')) {
+        const hideStyle = document.createElement('style');
+        hideStyle.id = 'agy-quota-sync-hide-style';
+        hideStyle.textContent = '.settings-modal-container { opacity: 0 !important; pointer-events: none !important; transition: none !important; }';
+        document.head.appendChild(hideStyle);
+    }
+
+    const now = Date.now();
+    const modal = document.querySelector('.settings-modal-container');
+    if (!modal) {
+        const sidebar = document.querySelector('[data-testid="sidebar-split"] > :first-child');
+        const settingsBtn = sidebar && (
+            sidebar.querySelector('[data-testid="settings-button"]')
+            || Array.from(sidebar.querySelectorAll('button, a')).find((el) => (el.textContent || '').trim() === 'Settings')
+        );
+        if (!settingsBtn) return { state: 'loading_shell' };
+        if (!window.__AGY_BG_SETTINGS_CLICK_AT__ || now - window.__AGY_BG_SETTINGS_CLICK_AT__ > 1500) {
+            window.__AGY_BG_SETTINGS_CLICK_AT__ = now;
+            settingsBtn.click();
+        }
+        return { state: 'opening_modal' };
+    }
+
+    const parsed = parseQuotaFromModalText(modal.innerText || '')
+        || parseQuotaFromModalText(collectDomTextLines(modal));
+    if (parsed) {
+        try { localStorage.setItem('agy_quota_cache_v1', JSON.stringify(parsed)); } catch (e) {}
+        return { state: 'ok', quota: parsed };
+    }
+
+    const onModelsPanel = /Models\s*&\s*Usage|(?:Weekly|Five Hour)\s+Limit\s+Remaining/i.test(modal.textContent || '');
+    if (!onModelsPanel) {
+        const modelsTab = Array.from(modal.querySelectorAll('button, [role="tab"], a'))
+            .find((b) => /^Models$/i.test((b.textContent || b.innerText || '').trim()));
+        if (modelsTab && (!window.__AGY_BG_MODELS_CLICK_AT__ || now - window.__AGY_BG_MODELS_CLICK_AT__ > 1500)) {
+            window.__AGY_BG_MODELS_CLICK_AT__ = now;
+            modelsTab.click();
+            return { state: 'clicked_models' };
+        }
+    }
+    return { state: 'waiting_quota' };
+})()"#;
+
+pub(crate) fn is_quota_sync_target(page: &CdpTarget, active_id: Option<&str>) -> bool {
+    active_id == Some(page.id.as_str()) || page.url.ends_with(QUOTA_SYNC_HASH)
+}
+
+fn valid_quota_entry(entry: Option<&Value>) -> bool {
+    let Some(entry) = entry else {
+        return true;
+    };
+    if entry.is_null() {
+        return true;
+    }
+    entry["pct"].as_u64().is_some_and(|pct| pct <= 100)
+        && entry
+            .get("refreshAt")
+            .is_none_or(|r| r.is_null() || r.as_u64().is_some_and(|t| t <= MAX_JS_SAFE_INTEGER))
+}
+
+pub(crate) fn valid_quota_payload(data: &Value) -> bool {
+    let valid_label = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|s| s.len() <= 512);
+    let Some(synced_at) = data["syncedAt"].as_u64() else {
+        return false;
+    };
+    if synced_at > MAX_JS_SAFE_INTEGER || !valid_label(data.get("plan")) {
+        return false;
+    }
+    let Some(groups) = data["groups"].as_array() else {
+        return false;
+    };
+    (1..=32).contains(&groups.len())
+        && groups.iter().all(|g| {
+            valid_label(g.get("fullLabel"))
+                && g.get("label")
+                    .is_none_or(|v| v.is_null() || valid_label(Some(v)))
+                && valid_quota_entry(g.get("weekly"))
+                && valid_quota_entry(g.get("fiveHour"))
+                && (!g["weekly"].is_null() || !g["fiveHour"].is_null())
+        })
+}
+
+fn quota_target_params(origin: &str, browser_context_id: Option<&str>) -> Value {
+    let mut params = json!({
+        "url": format!("{origin}/{QUOTA_SYNC_HASH}"),
+        "hidden": true,
+        "background": true,
+    });
+    if let Some(ctx_id) = browser_context_id.filter(|id| !id.is_empty()) {
+        params["browserContextId"] = Value::String(ctx_id.to_owned());
+    }
+    params
+}
+
+fn allows_origin_url(url: &str, origin: &str) -> bool {
+    url.strip_prefix(origin)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn select_app_browser_context_id(target_infos: &Value, origin: &str) -> Option<String> {
+    target_infos["targetInfos"]
+        .as_array()?
+        .iter()
+        .find(|item| {
+            item["type"].as_str() == Some("page")
+                && item["url"].as_str().is_some_and(|url| {
+                    !url.ends_with(QUOTA_SYNC_HASH) && allows_origin_url(url, origin)
+                })
+        })
+        .and_then(|item| item["browserContextId"].as_str())
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .map(str::to_owned)
+}
+
+fn sleep_until_or_stop(duration: Duration, stop_requested: &impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        if stop_requested() {
+            return false;
+        }
+        let step = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(50));
+        if !step.is_zero() {
+            thread::sleep(step);
+        }
+    }
+    !stop_requested()
+}
+
+fn evaluate_quota_step(
+    ws: &mut WsClient,
+    next_id: &mut u64,
+    origin: &str,
+    timeout: Duration,
+) -> Result<Value> {
+    let id = *next_id;
+    *next_id += 1;
+    let expected_origin = serde_json::to_string(origin)?;
+    let expression = format!(
+        "(() => {{ if (window !== window.top || window.location.origin !== {expected_origin}) return null; return ({QUOTA_EXTRACT_STEP_EXPR}); }})()"
+    );
+    let result = request_cdp(
+        ws,
+        id,
+        "Runtime.evaluate",
+        json!({
+            "expression": expression,
+            "returnByValue": true,
+            "awaitPromise": false,
+        }),
+        timeout,
+    )?;
+    if result.get("exceptionDetails").is_some() {
+        return Err("CDP runtime exception".into());
+    }
+    Ok(result
+        .pointer("/result/value")
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+fn refresh_quota_with_peer_check(
+    port: u16,
+    token: &str,
+    origin: &str,
+    active_target_slot: &std::sync::Mutex<Option<String>>,
+    stop_requested: impl Fn() -> bool,
+    verify_peer: impl Fn(&TcpStream) -> Result<()>,
+) -> Result<Option<Value>> {
+    let timeout = Duration::from_secs(2);
+    let endpoint = format!("ws://127.0.0.1:{port}{token}");
+    let mut browser = connect_ws_checked(&endpoint, port, timeout, &verify_peer)?;
+    let mut browser_req_id = 1u64;
+    let browser_context_id = request_cdp(
+        &mut browser,
+        browser_req_id,
+        "Target.getTargets",
+        json!({}),
+        timeout,
+    )
+    .ok()
+    .and_then(|infos| select_app_browser_context_id(&infos, origin));
+    browser_req_id += 1;
+
+    let created = match request_cdp(
+        &mut browser,
+        browser_req_id,
+        "Target.createTarget",
+        quota_target_params(origin, browser_context_id.as_deref()),
+        timeout,
+    ) {
+        Ok(created) => created,
+        Err(_) if browser_context_id.is_some() => {
+            browser_req_id += 1;
+            request_cdp(
+                &mut browser,
+                browser_req_id,
+                "Target.createTarget",
+                quota_target_params(origin, None),
+                timeout,
+            )?
+        }
+        Err(err) => return Err(err),
+    };
+    browser_req_id += 1;
+
+    let target_id = created["targetId"]
+        .as_str()
+        .ok_or("Missing quota target ID")?
+        .to_owned();
+    *active_target_slot.lock().unwrap() = Some(target_id.clone());
+
+    let mut page_ws: Option<WsClient> = None;
+    let mut eval_id = 1u64;
+    let mut connected_once = false;
+
+    let result = (|| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !stop_requested() {
+            let Ok(remaining) = time_remaining(deadline) else {
+                return if connected_once {
+                    Ok(None)
+                } else {
+                    Err("Quota renderer did not become ready".into())
+                };
+            };
+            if page_ws.is_none() {
+                if let Ok(targets) =
+                    fetch_targets_checked(port, remaining.min(timeout), &verify_peer)
+                {
+                    if let Some(page) =
+                        filter_session_pages(targets, port, |url| allows_origin_url(url, origin))
+                            .into_iter()
+                            .find(|page| page.id == target_id)
+                    {
+                        if let Ok(ws) = connect_ws_checked(
+                            &page.web_socket_debugger_url,
+                            port,
+                            Duration::from_millis(250),
+                            &verify_peer,
+                        ) {
+                            connected_once = true;
+                            page_ws = Some(ws);
+                        }
+                    }
+                }
+            }
+            if let Some(ws) = page_ws.as_mut() {
+                let step_timeout = remaining.min(Duration::from_millis(800));
+                match evaluate_quota_step(ws, &mut eval_id, origin, step_timeout) {
+                    Ok(step) => {
+                        if step["state"].as_str() == Some("ok") {
+                            let quota = step["quota"].clone();
+                            return Ok(valid_quota_payload(&quota).then_some(quota));
+                        }
+                    }
+                    Err(err) => {
+                        if !err.to_string().contains("rejected") {
+                            if let Some(mut dead) = page_ws.take() {
+                                dead.close();
+                            }
+                        }
+                    }
+                }
+            }
+            if !sleep_until_or_stop(Duration::from_millis(220), &stop_requested) {
+                break;
+            }
+        }
+        Ok(None)
     })();
 
-    // CDP also closes a hidden target when its creating connection disconnects.
+    if let Some(mut ws) = page_ws {
+        ws.close();
+    }
     let closed = request_cdp(
         &mut browser,
-        2,
+        browser_req_id,
         "Target.closeTarget",
         json!({ "targetId": target_id }),
         timeout,
     );
     browser.close();
+    *active_target_slot.lock().unwrap() = None;
     closed?;
     result
+}
+
+pub(crate) fn refresh_quota_in_background(
+    session: &VerifiedSession,
+    active_target_slot: &std::sync::Mutex<Option<String>>,
+    stop_requested: impl Fn() -> bool,
+) -> Result<Option<Value>> {
+    let origin = session
+        .origin()
+        .ok_or("Antigravity origin was not verified")?;
+    refresh_quota_with_peer_check(
+        session.port,
+        &session.token,
+        origin,
+        active_target_slot,
+        stop_requested,
+        |stream| session.verify_peer(stream),
+    )
 }
 
 pub(crate) fn discover_session_pages(
@@ -580,11 +945,315 @@ mod tests {
     }
 
     #[test]
-    fn quota_refresh_target_is_hidden_and_loads_the_app_root() {
-        let params = quota_target_params("https://127.0.0.1:4021");
-        assert_eq!(params["url"], "https://127.0.0.1:4021/");
-        assert_eq!(params["hidden"], true);
-        assert_eq!(params["background"], true);
+    fn quota_refresh_target_is_hidden_marked_and_forwards_browser_context() {
+        let default_params = quota_target_params("https://127.0.0.1:4021", None);
+        assert_eq!(
+            default_params["url"],
+            "https://127.0.0.1:4021/#agy-quota-sync"
+        );
+        assert_eq!(default_params["hidden"], true);
+        assert_eq!(default_params["background"], true);
+        assert!(default_params.get("browserContextId").is_none());
+
+        let scoped = quota_target_params("https://127.0.0.1:4021", Some("CTX-99"));
+        assert_eq!(scoped["browserContextId"], "CTX-99");
+    }
+
+    #[test]
+    fn quota_sync_target_detector_matches_hash_or_active_id() {
+        let hash_page = CdpTarget {
+            id: "T1".into(),
+            target_type: "page".into(),
+            title: String::new(),
+            url: "https://127.0.0.1:4021/#agy-quota-sync".into(),
+            web_socket_debugger_url: String::new(),
+        };
+        let navigated_page = CdpTarget {
+            id: "T1".into(),
+            target_type: "page".into(),
+            title: String::new(),
+            url: "https://127.0.0.1:4021/workbench".into(),
+            web_socket_debugger_url: String::new(),
+        };
+        let user_page = CdpTarget {
+            id: "USER".into(),
+            target_type: "page".into(),
+            title: String::new(),
+            url: "https://127.0.0.1:4021/workbench".into(),
+            web_socket_debugger_url: String::new(),
+        };
+        assert!(is_quota_sync_target(&hash_page, None));
+        assert!(is_quota_sync_target(&navigated_page, Some("T1")));
+        assert!(!is_quota_sync_target(&user_page, Some("T1")));
+    }
+
+    #[test]
+    fn validates_background_quota_payload_schema() {
+        let valid = json!({
+            "syncedAt": 1_764_500_000_000u64,
+            "plan": "Google AI Pro",
+            "groups": [{
+                "fullLabel": "Gemini Models",
+                "label": "Gemini",
+                "fiveHour": { "pct": 85, "refreshAt": 1_764_503_600_000u64 },
+                "weekly": { "pct": 91, "refreshAt": null }
+            }]
+        });
+        assert!(valid_quota_payload(&valid));
+        assert!(!valid_quota_payload(&json!({
+            "syncedAt": 1_764_500_000_000u64,
+            "plan": "Pro",
+            "groups": []
+        })));
+        assert!(!valid_quota_payload(&json!({
+            "syncedAt": 1_764_500_000_000u64,
+            "plan": "Pro",
+            "groups": [{ "fullLabel": "Gemini Models", "fiveHour": { "pct": 105 } }]
+        })));
+        assert!(!valid_quota_payload(&json!({
+            "syncedAt": 1_764_500_000_000u64,
+            "plan": "Pro",
+            "groups": [{ "fullLabel": "Gemini Models", "fiveHour": null, "weekly": null }]
+        })));
+    }
+
+    #[test]
+    fn refresh_quota_forwards_context_recovers_from_boot_error_and_closes_target() {
+        use crate::ws::compute_accept_key;
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        fn ws_handshake(stream: &mut TcpStream) {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 512];
+            loop {
+                let n = stream.read(&mut tmp).unwrap();
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&buf);
+            let key = req
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("sec-websocket-key")
+                        .then(|| v.trim().to_string())
+                })
+                .unwrap();
+            let accept = compute_accept_key(&key);
+            let resp = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        }
+
+        fn ws_read_text(stream: &mut TcpStream) -> Option<String> {
+            let mut hdr = [0u8; 2];
+            if stream.read_exact(&mut hdr).is_err() {
+                return None;
+            }
+            if hdr[0] & 0x0F == 0x08 {
+                return None;
+            }
+            let len = match hdr[1] & 0x7F {
+                n @ 0..=125 => n as usize,
+                126 => {
+                    let mut b = [0u8; 2];
+                    stream.read_exact(&mut b).unwrap();
+                    u16::from_be_bytes(b) as usize
+                }
+                _ => {
+                    let mut b = [0u8; 8];
+                    stream.read_exact(&mut b).unwrap();
+                    u64::from_be_bytes(b) as usize
+                }
+            };
+            let mut mask = [0u8; 4];
+            stream.read_exact(&mut mask).unwrap();
+            let mut payload = vec![0u8; len];
+            stream.read_exact(&mut payload).unwrap();
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i & 3];
+            }
+            Some(String::from_utf8(payload).unwrap())
+        }
+
+        fn ws_write_text(stream: &mut TcpStream, text: &str) {
+            let bytes = text.as_bytes();
+            let mut hdr = vec![0x81];
+            if bytes.len() <= 125 {
+                hdr.push(bytes.len() as u8);
+            } else {
+                hdr.push(126);
+                hdr.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+            }
+            stream.write_all(&hdr).unwrap();
+            stream.write_all(bytes).unwrap();
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let closed_target = Arc::new(Mutex::new(None::<String>));
+        let created_ctx = Arc::new(Mutex::new(None::<String>));
+        let closed_clone = Arc::clone(&closed_target);
+        let created_clone = Arc::clone(&created_ctx);
+
+        let server = thread::spawn(move || {
+            let eval_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut handlers = Vec::new();
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let closed_clone = Arc::clone(&closed_clone);
+                let created_clone = Arc::clone(&created_clone);
+                let eval_calls = Arc::clone(&eval_calls);
+                handlers.push(thread::spawn(move || {
+                    let mut peek = [0u8; 256];
+                    let n = stream.peek(&mut peek).unwrap();
+                    let head = String::from_utf8_lossy(&peek[..n]);
+                    if head.starts_with("GET /json ") {
+                        let mut drain = [0u8; 1024];
+                        let _ = stream.read(&mut drain);
+                        let body = json!([{
+                            "id": "QUOTA_TAB_1",
+                            "type": "page",
+                            "title": "Antigravity",
+                            "url": "https://127.0.0.1:50733/workbench",
+                            "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/page/QUOTA_TAB_1")
+                        }])
+                        .to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        stream.write_all(resp.as_bytes()).unwrap();
+                    } else if head.starts_with("GET /devtools/browser/TOK ") {
+                        ws_handshake(&mut stream);
+                        while let Some(msg) = ws_read_text(&mut stream) {
+                            let req: Value = serde_json::from_str(&msg).unwrap();
+                            let id = req["id"].as_u64().unwrap();
+                            match req["method"].as_str().unwrap() {
+                                "Target.getTargets" => {
+                                    ws_write_text(
+                                        &mut stream,
+                                        &json!({
+                                            "id": id,
+                                            "result": {
+                                                "targetInfos": [{
+                                                    "targetId": "MAIN_WIN",
+                                                    "type": "page",
+                                                    "url": "https://127.0.0.1:50733/workbench",
+                                                    "browserContextId": "ELECTRON_CTX_1"
+                                                }]
+                                            }
+                                        })
+                                        .to_string(),
+                                    );
+                                }
+                                "Target.createTarget" => {
+                                    *created_clone.lock().unwrap() =
+                                        req["params"]["browserContextId"].as_str().map(str::to_owned);
+                                    assert_eq!(
+                                        req["params"]["url"],
+                                        "https://127.0.0.1:50733/#agy-quota-sync"
+                                    );
+                                    ws_write_text(
+                                        &mut stream,
+                                        &json!({ "id": id, "result": { "targetId": "QUOTA_TAB_1" } })
+                                            .to_string(),
+                                    );
+                                }
+                                "Target.closeTarget" => {
+                                    *closed_clone.lock().unwrap() =
+                                        req["params"]["targetId"].as_str().map(str::to_owned);
+                                    ws_write_text(
+                                        &mut stream,
+                                        &json!({ "id": id, "result": { "success": true } })
+                                            .to_string(),
+                                    );
+                                    break;
+                                }
+                                other => panic!("unexpected browser method {other}"),
+                            }
+                        }
+                    } else if head.starts_with("GET /devtools/page/QUOTA_TAB_1 ") {
+                        ws_handshake(&mut stream);
+                        while let Some(msg) = ws_read_text(&mut stream) {
+                            let req: Value = serde_json::from_str(&msg).unwrap();
+                            let id = req["id"].as_u64().unwrap();
+                            let call_num =
+                                eval_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            let reply = match call_num {
+                                // 1st call: transient CDP -32000 context destroyed during SPA boot
+                                1 => json!({ "id": id, "error": { "code": -32000, "message": "No context" } }),
+                                // 2nd call: modal opening
+                                2 => json!({ "id": id, "result": { "result": { "value": { "state": "opening_modal" } } } }),
+                                // 3rd call: quota parsed!
+                                _ => json!({
+                                    "id": id,
+                                    "result": {
+                                        "result": {
+                                            "value": {
+                                                "state": "ok",
+                                                "quota": {
+                                                    "syncedAt": 1_764_500_123_000u64,
+                                                    "plan": "Google AI Pro",
+                                                    "groups": [{
+                                                        "fullLabel": "Gemini Models",
+                                                        "label": "Gemini",
+                                                        "fiveHour": { "pct": 79, "refreshAt": null },
+                                                        "weekly": { "pct": 94, "refreshAt": null }
+                                                    }]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }),
+                            };
+                            ws_write_text(&mut stream, &reply.to_string());
+                            if call_num >= 3 {
+                                break;
+                            }
+                        }
+                    }
+                }));
+            }
+            for h in handlers {
+                let _ = h.join();
+            }
+        });
+
+        let slot = Mutex::new(None);
+        let outcome = refresh_quota_with_peer_check(
+            port,
+            "/devtools/browser/TOK",
+            "https://127.0.0.1:50733",
+            &slot,
+            || false,
+            |_| Ok(()),
+        )
+        .unwrap();
+
+        assert!(
+            slot.lock().unwrap().is_none(),
+            "active target slot must be cleared on exit"
+        );
+        let quota = outcome.expect("expected synced quota JSON");
+        assert_eq!(quota["groups"][0]["fiveHour"]["pct"], 79);
+        assert_eq!(
+            created_ctx.lock().unwrap().as_deref(),
+            Some("ELECTRON_CTX_1")
+        );
+        assert_eq!(
+            closed_target.lock().unwrap().as_deref(),
+            Some("QUOTA_TAB_1")
+        );
+        drop(server);
     }
 
     #[test]
