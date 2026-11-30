@@ -187,13 +187,40 @@ fn test_build_payload_preserves_order_and_inlines_assets() {
         report.theme_names.first().map(String::as_str),
         Some("Itachi Blood Moon")
     );
-    assert!(report.theme_names.len() >= 8);
+    assert!(report.theme_names.len() >= 18);
+
+    for preset in [
+        "Your Name Kataware Twilight",
+        "Your Name Comet Tiamat",
+        "Your Name Starfall Musubi",
+        "Your Name Split Horizon",
+        "Your Name Suga Shrine",
+        "Your Name Itomori Night",
+    ] {
+        assert!(
+            report.theme_names.iter().any(|n| n == preset),
+            "missing Your Name preset: {preset}"
+        );
+    }
 
     let compiled = fs::read_to_string(&out_path).expect("compiled payload readable");
     assert!(!compiled.contains("/*__THEMES_PLACEHOLDER__*/{}"));
     assert!(compiled.contains("data:image/webp;base64,"));
     assert!(compiled.contains("data:image/svg+xml,"));
     assert!(compiled.contains("Kyoto Matcha Light"));
+    for style_key in [
+        "yn_kataware",
+        "yn_tiamat",
+        "yn_musubi",
+        "yn_horizon",
+        "yn_shrine",
+        "yn_itomori",
+    ] {
+        assert!(
+            compiled.contains(style_key),
+            "missing Your Name composer style: {style_key}"
+        );
+    }
 
     let _ = fs::remove_file(&out_path);
 }
@@ -207,6 +234,16 @@ fn test_list_themes_reports_all_presets() {
     assert!(themes
         .iter()
         .any(|t| t.name == "Kyoto Matcha Light" && t.is_light));
+    assert!(themes.iter().any(|t| {
+        t.name == "Your Name Suga Shrine" && t.is_light && t.has_wallpaper && t.has_sticker
+    }));
+    assert_eq!(
+        themes
+            .iter()
+            .filter(|t| t.name.starts_with("Your Name ") && t.has_wallpaper && t.has_sticker)
+            .count(),
+        6
+    );
 }
 
 #[test]

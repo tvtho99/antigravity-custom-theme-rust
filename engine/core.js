@@ -44,8 +44,45 @@
     'minimal': {
       label: 'Minimal Clean',
       desc: 'Sleek subtle border without top decorative stickers'
+    },
+    'yn_kataware': {
+      label: 'Your Name · Kataware Twilight',
+      desc: 'Golden dusk, Musubi crimson cord & comet cyan frame',
+      themeRef: 'Your Name Kataware Twilight'
+    },
+    'yn_tiamat': {
+      label: 'Your Name · Comet Tiamat',
+      desc: 'Splitting cyan-orchid comet prism & starlight crest',
+      themeRef: 'Your Name Comet Tiamat'
+    },
+    'yn_musubi': {
+      label: 'Your Name · Starfall Musubi',
+      desc: 'Braided pink fate ribbon & starry sapphire glass',
+      themeRef: 'Your Name Starfall Musubi'
+    },
+    'yn_horizon': {
+      label: 'Your Name · Split Horizon',
+      desc: 'Tokyo sky blue & Itomori golden-rose time rift frame',
+      themeRef: 'Your Name Split Horizon'
+    },
+    'yn_shrine': {
+      label: 'Your Name · Suga Shrine Light',
+      desc: 'Sunlit frosted daylight glass & vermilion Kumihimo bow',
+      themeRef: 'Your Name Suga Shrine'
+    },
+    'yn_itomori': {
+      label: 'Your Name · Itomori Night',
+      desc: 'Deep midnight meadow glass & twin falling star border',
+      themeRef: 'Your Name Itomori Night'
     }
   };
+
+  function findInputStyleKeyForTheme(themeName) {
+    for (const [k, v] of Object.entries(INPUT_STYLES)) {
+      if (v && v.themeRef === themeName) return k;
+    }
+    return null;
+  }
 
   const IMAGE_FIELDS = ['customWp', 'userAvatar', 'agentAvatar'];
   const RASTER_TYPES = /^(?:image\/(?:png|jpeg|gif|webp|bmp|x-ms-bmp))$/i;
@@ -650,6 +687,12 @@
     const cornerFiligreeUrl = toShortBlobUrl(bubbleTheme.cornerSvg || defaultCornerSvg);
     const stickerUrl = toShortBlobUrl(bubbleTheme.sticker || '');
 
+    const inputStyleDef = INPUT_STYLES[st.inputStyle] || INPUT_STYLES.sync;
+    const hasExplicitComposerTheme = Boolean(inputStyleDef.themeRef && Object.hasOwn(THEMES, inputStyleDef.themeRef));
+    const composerTheme = hasExplicitComposerTheme ? THEMES[inputStyleDef.themeRef] : bubbleTheme;
+    const composerCornerUrl = toShortBlobUrl(composerTheme.cornerSvg || defaultCornerSvg);
+    const composerStickerUrl = toShortBlobUrl(composerTheme.sticker || '');
+
     const bubbleStickerCss = stickerUrl ? (bubbleTheme.isOrnament ? `
       .group\\/user-input-step {
         padding-top: 18px !important;
@@ -690,8 +733,8 @@
       .agy-user-bubble-frame::before { display: none !important; }
     `;
 
-    const showInputSticker = st.inputStyle !== 'minimal' && stickerUrl;
-    const inputStickerCss = showInputSticker ? (bubbleTheme.isOrnament ? `
+    const showInputSticker = st.inputStyle !== 'minimal' && composerStickerUrl;
+    const inputStickerCss = showInputSticker ? (composerTheme.isOrnament ? `
       .surface-composer {
         margin-top: 16px !important;
         overflow: visible !important;
@@ -699,11 +742,11 @@
       .surface-composer::before {
         content: "";
         position: absolute;
-        top: ${bubbleTheme.stickerTop}px;
+        top: ${composerTheme.stickerTop}px;
         right: 16px;
-        width: ${bubbleTheme.stickerW + 8}px;
-        height: ${bubbleTheme.stickerH + 2}px;
-        background-image: url("${stickerUrl}");
+        width: ${composerTheme.stickerW + 8}px;
+        height: ${composerTheme.stickerH + 2}px;
+        background-image: url("${composerStickerUrl}");
         background-size: contain;
         background-position: center;
         background-repeat: no-repeat;
@@ -717,7 +760,7 @@
         left: 4px;
         width: 16px;
         height: 16px;
-        background-image: url("${cornerFiligreeUrl}");
+        background-image: url("${composerCornerUrl}");
         background-size: contain;
         background-repeat: no-repeat;
         transform: rotate(180deg);
@@ -733,11 +776,11 @@
       .surface-composer::before {
         content: "";
         position: absolute;
-        top: ${bubbleTheme.stickerTop - 4}px;
+        top: ${composerTheme.stickerTop - 4}px;
         right: 16px;
-        width: ${bubbleTheme.stickerW + 6}px;
-        height: ${bubbleTheme.stickerH + 6}px;
-        background-image: url("${stickerUrl}");
+        width: ${composerTheme.stickerW + 6}px;
+        height: ${composerTheme.stickerH + 6}px;
+        background-image: url("${composerStickerUrl}");
         background-size: contain;
         background-position: bottom center;
         background-repeat: no-repeat;
@@ -752,15 +795,15 @@
 
     const inputCardBg =
       st.inputStyle === 'glass'
-        ? (bubbleTheme.inputGlassBg || 'rgba(20, 15, 13, 0.52)')
+        ? (composerTheme.inputGlassBg || 'rgba(20, 15, 13, 0.52)')
         : st.inputStyle === 'double_gold'
         ? 'linear-gradient(145deg, rgba(44, 28, 20, 0.90) 0%, rgba(24, 15, 12, 0.92) 100%)'
-        : (bubbleTheme.inputCardBg || 'rgba(28, 19, 16, 0.88)');
+        : (composerTheme.inputCardBg || 'rgba(28, 19, 16, 0.88)');
 
     const inputOuterBorder =
       st.inputStyle === 'double_gold'
         ? 'linear-gradient(135deg, #f59e0b 0%, rgba(217, 119, 6, 0.35) 50%, #fbbf24 100%)'
-        : bubbleTheme.frameBg;
+        : composerTheme.frameBg;
 
     const sidebarBg = mainTheme.sidebarBg || 'rgba(14, 10, 8, 0.68)';
     const sidebarHoverBg = mainTheme.sidebarHoverBg || 'rgba(255, 255, 255, 0.08)';
@@ -778,6 +821,15 @@
     const pillHoverBg = mainTheme.pillHoverBg || (isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(10, 18, 38, 0.92)');
     const pillText = mainTheme.pillTextColor || (isLight ? '#0f172a' : '#f8fafc');
     const pillBorder = mainTheme.pillBorder || (isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.16)');
+    const pillSourceTheme = hasExplicitComposerTheme ? composerTheme : mainTheme;
+    const isComposerLight = st.inputStyle === 'double_gold' ? false : Boolean(composerTheme.isLight);
+    const composerInk = isComposerLight ? (composerTheme.uiTextColor || '#0f172a') : 'rgba(248, 250, 252, 0.96)';
+    const compPillLight = Boolean(pillSourceTheme.isLight);
+    const compPillBg = pillSourceTheme.pillBg || (compPillLight ? 'rgba(255, 255, 255, 0.78)' : 'rgba(6, 11, 24, 0.78)');
+    const compPillHoverBg = pillSourceTheme.pillHoverBg || (compPillLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(10, 18, 38, 0.92)');
+    const compPillText = pillSourceTheme.pillTextColor || (compPillLight ? '#0f172a' : '#f8fafc');
+    const compPillBorder = pillSourceTheme.pillBorder || (compPillLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.16)');
+    const compHoverBorder = pillSourceTheme.borderColor || mainTheme.borderColor;
     const preCodeBg = isLight ? `rgba(${overlayRgb}, 0.72)` : `rgba(${overlayRgb}, 0.56)`;
 
     const effectiveUserAvatar = toShortBlobUrl(st.userAvatar === 'none' ? '' : (st.userAvatar || mainTheme.userAvatar || ''));
@@ -1174,16 +1226,27 @@
         background: ${inputOuterBorder} !important;
         border-radius: 16px !important;
         padding: 1.5px !important;
-        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5), 0 0 14px ${bubbleTheme.glow} !important;
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5), 0 0 14px ${composerTheme.glow} !important;
         position: relative !important;
       }
 
       .surface-composer-card {
         background: ${inputCardBg} !important;
+        color: ${composerInk} !important;
         backdrop-filter: none !important;
         border-radius: 14.5px !important;
-        border: ${bubbleTheme.innerBorder || '1px solid rgba(255, 255, 255, 0.07)'} !important;
+        border: ${composerTheme.innerBorder || '1px solid rgba(255, 255, 255, 0.07)'} !important;
       }
+
+      ${isComposerLight ? `
+      .surface-composer-card textarea,
+      .surface-composer-card [contenteditable="true"],
+      .surface-composer-card [data-lexical-editor="true"],
+      .surface-composer-card p,
+      .surface-composer-card span:not([class*="badge"]) {
+        color: ${composerInk} !important;
+      }
+      ` : ''}
 
       /* High-contrast pill badges for top composer bar (adaptive light/dark theme) */
       .surface-composer [data-testid="project-selector-trigger"],
@@ -1191,9 +1254,9 @@
       .surface-composer [aria-label="Select Environment"],
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] button,
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] [role="button"] {
-        background: ${pillBg} !important;
-        color: ${pillText} !important;
-        border: 1px solid ${pillBorder} !important;
+        background: ${compPillBg} !important;
+        color: ${compPillText} !important;
+        border: 1px solid ${compPillBorder} !important;
         border-radius: 9999px !important;
         font-weight: 500 !important;
         box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25) !important;
@@ -1213,20 +1276,20 @@
       .surface-composer [aria-label="Select Environment"]:hover,
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] button:hover,
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] [role="button"]:hover {
-        background: ${pillHoverBg} !important;
-        border-color: ${mainTheme.borderColor} !important;
-        color: ${pillText} !important;
+        background: ${compPillHoverBg} !important;
+        border-color: ${compHoverBorder} !important;
+        color: ${compPillText} !important;
       }
       .surface-composer [data-testid="project-selector-trigger"] *,
       .surface-composer [data-testid="branch-pill-trigger"] *,
       .surface-composer [aria-label="Select Environment"] *,
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] button *,
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] [role="button"] * {
-        color: ${pillText} !important;
+        color: ${compPillText} !important;
       }
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] .ml-auto > * {
-        background: ${pillBg} !important;
-        color: ${pillText} !important;
+        background: ${compPillBg} !important;
+        color: ${compPillText} !important;
         border-radius: 9999px !important;
         padding: 2px 8px !important;
       }
@@ -1398,8 +1461,12 @@
 
         // Full synchronized swap: wallpaper + borders + ornaments + Quota HUD motif + titlebar pills!
         // Runs in ~1.5 ms (zero forced layout reflow, off-thread decoded, LRU-cached L-glass).
+        const curStyleDef = INPUT_STYLES[latest.inputStyle];
+        const nextMatchedInput = (latest.inputStyle === 'sync' || (curStyleDef && curStyleDef.themeRef))
+          ? (findInputStyleKeyForTheme(nextName) || 'sync')
+          : latest.inputStyle;
         applyTheme(
-          { themeName: nextName, bubbleName: nextName, customWp: '' },
+          { themeName: nextName, bubbleName: nextName, inputStyle: nextMatchedInput, customWp: '' },
           { skipSave: !manual, fromAutoRotate: !manual }
         );
         const modalBody = document.getElementById('agy-theme-modal-body');
@@ -1807,20 +1874,24 @@
             ${Object.entries(INPUT_STYLES).map(([key, item]) => {
               const isSelected = key === st.inputStyle;
               const activeBubbleTh = THEMES[st.bubbleName] || mainTheme;
-              const activeBubbleStickerUrl = toShortBlobUrl(activeBubbleTh.sticker || '');
-              const previewStickerStyle = activeBubbleTh.isOrnament
+              const previewTh = (item.themeRef && Object.hasOwn(THEMES, item.themeRef)) ? THEMES[item.themeRef] : activeBubbleTh;
+              const previewStickerUrl = toShortBlobUrl(previewTh.sticker || '');
+              const previewStickerStyle = previewTh.isOrnament
                 ? 'top: -12px; right: 10px; width: 72px; height: 22px; background-position: center;'
                 : 'top: -22px; right: 10px; width: 32px; height: 28px; background-position: bottom center;';
               const previewInnerBg = key === 'glass'
-                ? (activeBubbleTh.inputGlassBg || 'rgba(20, 15, 13, 0.45)')
-                : (activeBubbleTh.inputCardBg || 'rgba(26, 18, 15, 0.92)');
+                ? (previewTh.inputGlassBg || 'rgba(20, 15, 13, 0.45)')
+                : key === 'double_gold'
+                ? 'linear-gradient(145deg, rgba(44, 28, 20, 0.90) 0%, rgba(24, 15, 12, 0.92) 100%)'
+                : (previewTh.inputCardBg || 'rgba(26, 18, 15, 0.92)');
+              const previewHintCol = (key !== 'double_gold' && previewTh.isLight) ? '#334155' : '#a1a1aa';
               return `
                 <div class="agy-input-card" data-style="${key}" style="border-radius: 12px; border: ${isSelected ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)'}; background: ${isSelected ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)'}; padding: 16px 18px; cursor: pointer; display: flex; flex-direction: column; gap: 12px; transition: border-color 0.15s ease, background-color 0.15s ease;">
-                  <div class="agy-input-preview-outer" style="position: relative; margin-top: 8px; padding: 1.5px; border-radius: 10px; background: ${key === 'double_gold' ? 'linear-gradient(135deg, #f59e0b, #fbbf24)' : activeBubbleTh.frameBg};">
-                    <div class="agy-input-preview-sticker" style="position: absolute; ${previewStickerStyle} background-image: url('${activeBubbleStickerUrl}'); background-size: contain; background-repeat: no-repeat; display: ${key !== 'minimal' && activeBubbleStickerUrl ? 'block' : 'none'}; pointer-events: none;"></div>
-                    <div class="agy-input-preview-inner" style="background: ${previewInnerBg}; border-radius: 9px; padding: 8px 12px; font-size: 12px; color: #a1a1aa; display: flex; justify-content: space-between; align-items: center;">
+                  <div class="agy-input-preview-outer" style="position: relative; margin-top: 8px; padding: 1.5px; border-radius: 10px; background: ${key === 'double_gold' ? 'linear-gradient(135deg, #f59e0b, #fbbf24)' : previewTh.frameBg};">
+                    <div class="agy-input-preview-sticker" style="position: absolute; ${previewStickerStyle} background-image: url('${previewStickerUrl}'); background-size: contain; background-repeat: no-repeat; display: ${key !== 'minimal' && previewStickerUrl ? 'block' : 'none'}; pointer-events: none;"></div>
+                    <div class="agy-input-preview-inner" style="background: ${previewInnerBg}; border-radius: 9px; padding: 8px 12px; font-size: 12px; color: ${previewHintCol}; display: flex; justify-content: space-between; align-items: center;">
                       <span>Ask anything, @ to mention...</span>
-                      <span class="agy-input-preview-turbo" style="color: ${activeBubbleTh.primary}; font-size: 11px;">Send →</span>
+                      <span class="agy-input-preview-turbo" style="color: ${key === 'double_gold' ? '#fbbf24' : previewTh.primary}; font-size: 11px;">Send →</span>
                     </div>
                   </div>
                   <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -1873,25 +1944,30 @@
       const activeTh = THEMES[bName] || THEMES[DEFAULT_THEME_KEY];
       container.querySelectorAll('.agy-input-card').forEach(card => {
         const key = card.dataset.style;
+        const item = INPUT_STYLES[key] || {};
+        const cardTh = (item.themeRef && Object.hasOwn(THEMES, item.themeRef)) ? THEMES[item.themeRef] : activeTh;
         const outer = card.querySelector('.agy-input-preview-outer');
         if (outer) {
           outer.style.background = key === 'double_gold'
             ? 'linear-gradient(135deg, #f59e0b, #fbbf24)'
-            : activeTh.frameBg;
+            : cardTh.frameBg;
         }
         const inner = card.querySelector('.agy-input-preview-inner');
         if (inner) {
           inner.style.background = key === 'glass'
-            ? (activeTh.inputGlassBg || 'rgba(20, 15, 13, 0.45)')
-            : (activeTh.inputCardBg || 'rgba(26, 18, 15, 0.92)');
+            ? (cardTh.inputGlassBg || 'rgba(20, 15, 13, 0.45)')
+            : key === 'double_gold'
+            ? 'linear-gradient(145deg, rgba(44, 28, 20, 0.90) 0%, rgba(24, 15, 12, 0.92) 100%)'
+            : (cardTh.inputCardBg || 'rgba(26, 18, 15, 0.92)');
+          inner.style.color = (key !== 'double_gold' && cardTh.isLight) ? '#334155' : '#a1a1aa';
         }
         const sticker = card.querySelector('.agy-input-preview-sticker');
         if (sticker) {
-          const previewStickerUrl = toShortBlobUrl(activeTh.sticker || '');
+          const previewStickerUrl = toShortBlobUrl(cardTh.sticker || '');
           if (key !== 'minimal' && previewStickerUrl) {
             sticker.style.display = 'block';
             sticker.style.backgroundImage = `url('${previewStickerUrl}')`;
-            if (activeTh.isOrnament) {
+            if (cardTh.isOrnament) {
               sticker.style.top = '-12px';
               sticker.style.width = '72px';
               sticker.style.height = '22px';
@@ -1908,7 +1984,7 @@
         }
         const turbo = card.querySelector('.agy-input-preview-turbo');
         if (turbo) {
-          turbo.style.color = activeTh.primary;
+          turbo.style.color = key === 'double_gold' ? '#fbbf24' : cardTh.primary;
         }
       });
     }
@@ -2255,7 +2331,12 @@
           if (removed || !card.isConnected || chosenPreset !== card) return;
         }
         imageStatus.textContent = '';
-        applyTheme({ themeName: name, bubbleName: name, customWp: '' });
+        const curSt = getState();
+        const curInputDef = INPUT_STYLES[curSt.inputStyle];
+        const nextInputStyle = (curSt.inputStyle === 'sync' || (curInputDef && curInputDef.themeRef))
+          ? (findInputStyleKeyForTheme(name) || 'sync')
+          : curSt.inputStyle;
+        applyTheme({ themeName: name, bubbleName: name, inputStyle: nextInputStyle, customWp: '' });
 
         container.querySelectorAll('.agy-preset-card').forEach(c => {
           const isSel = c.dataset.name === name;
@@ -2269,6 +2350,14 @@
           b.style.border = isSel ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)';
           b.style.background = isSel ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)';
           const slot = b.querySelector('.agy-card-check-slot');
+          if (slot) slot.innerHTML = isSel ? CHECK_SVG : '';
+        });
+
+        container.querySelectorAll('.agy-input-card').forEach(ic => {
+          const isSel = ic.dataset.style === nextInputStyle;
+          ic.style.border = isSel ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)';
+          ic.style.background = isSel ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)';
+          const slot = ic.querySelector('.agy-card-check-slot');
           if (slot) slot.innerHTML = isSel ? CHECK_SVG : '';
         });
 
@@ -2913,6 +3002,18 @@
         shortName: name.replace(/^Kakashi\s+/i, 'Kakashi · ')
       };
     }
+    if (/your\s*name|kimi\s*no\s*na/i.test(name)) {
+      const isComet = /comet|tiamat|horizon|itomori/i.test(name);
+      return {
+        id: isComet ? 'your-name-comet' : 'your-name-musubi',
+        sym1: isComet ? '☄' : '✦',
+        sym2: '◈',
+        pillSep: '✦',
+        label5h: isComet ? '5-HOUR TIAMAT' : '5-HOUR MUSUBI',
+        label1w: isComet ? '1-WEEK STARFALL' : '1-WEEK KATAWARE',
+        shortName: name.replace(/^Your Name\s+/i, 'Kimi · ')
+      };
+    }
     return {
       id: 'celestial',
       sym1: '✦',
@@ -2968,6 +3069,25 @@
         <path d="M19.5 3.5 L20.2 5.2 L21.9 5.9 L20.2 6.6 L19.5 8.3 L18.8 6.6 L17.1 5.9 L18.8 5.2 Z" fill="${secondary || '#ffffff'}" opacity="0.95"/>
       </svg>`;
     }
+    if (motifId === 'your-name-musubi') {
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" style="flex-shrink:0;">
+        <circle cx="12" cy="12" r="10.2" fill="#14102b" stroke="${primary}" stroke-width="1.5"/>
+        <path d="M12 12 C7.2 6.8, 3.6 9.2, 5.8 12.6 C7.6 15.2, 10.4 13.8, 12 12 Z" fill="#e11d48" stroke="#fda4af" stroke-width="0.6"/>
+        <path d="M12 12 C16.8 6.8, 20.4 9.2, 18.2 12.6 C16.4 15.2, 13.6 13.8, 12 12 Z" fill="#e11d48" stroke="#fda4af" stroke-width="0.6"/>
+        <path d="M11 13 L8.2 18.4 M13 13 L15.8 18.4" stroke="${primary}" stroke-width="1.4" stroke-linecap="round"/>
+        <path d="M12 7.2 L13.1 10.9 L16.8 12 L13.1 13.1 L12 16.8 L10.9 13.1 L7.2 12 L10.9 10.9 Z" fill="${secondary || '#fbbf24'}"/>
+        <circle cx="12" cy="12" r="1.2" fill="#ffffff"/>
+      </svg>`;
+    }
+    if (motifId === 'your-name-comet') {
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" style="flex-shrink:0;">
+        <circle cx="12" cy="12" r="10.2" fill="#08132c" stroke="${primary}" stroke-width="1.45"/>
+        <path d="M20.5 4.8 Q12.8 8.2 7.5 16.2" stroke="${primary}" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M20.2 8.2 Q14.4 11.2 11.4 17.5" stroke="${secondary || '#e879f9'}" stroke-width="1.2" stroke-linecap="round"/>
+        <path d="M7.5 12.4 L8.5 15.2 L11.3 16.2 L8.5 17.2 L7.5 20 L6.5 17.2 L3.7 16.2 L6.5 15.2 Z" fill="#f0f9ff"/>
+        <circle cx="11.4" cy="17.5" r="1.55" fill="${secondary || '#fb7185'}"/>
+      </svg>`;
+    }
     // Celestial 4-point starlight emblem (Pure-CSS presets)
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" style="flex-shrink:0;">
       <path d="M12 1.8 L14.5 9.5 L22.2 12 L14.5 14.5 L12 22.2 L9.5 14.5 L1.8 12 L9.5 9.5 Z" fill="${primary}" opacity="0.96"/>
@@ -3015,6 +3135,28 @@
           <polyline points="48,68 68,51 74,55 98,36 118,28" stroke="${secondary || primary}" stroke-width="0.95" stroke-linecap="round" stroke-linejoin="round"/>
           <path d="M96 14 L97.6 18 L101.6 19.6 L97.6 21.2 L96 25.2 L94.4 21.2 L90.4 19.6 L94.4 18 Z" fill="${primary}"/>
           <path d="M62 28 L63.2 31 L66.2 32.2 L63.2 33.4 L62 36.4 L60.8 33.4 L57.8 32.2 L60.8 31 Z" fill="${secondary || primary}"/>
+        </svg>
+      `;
+    }
+    if (motifId === 'your-name-musubi' || motifId === 'your-name-comet') {
+      return `
+        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" style="position:absolute;top:2px;left:2px;pointer-events:none;opacity:0.76;">
+          <path d="M2 14 L2 5 Q2 2 5 2 L14 2" stroke="${primary}" stroke-width="1.45" stroke-linecap="round"/>
+          <path d="M5 10 Q5.5 5.5 10 5" stroke="${secondary || '#38bdf8'}" stroke-width="1.0" stroke-linecap="round"/>
+          <path d="M6.5 4.2 L7.1 5.7 L8.6 6.3 L7.1 6.9 L6.5 8.4 L5.9 6.9 L4.4 6.3 L5.9 5.7 Z" fill="${secondary || primary}"/>
+        </svg>
+        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" style="position:absolute;bottom:2px;right:2px;transform:rotate(180deg);pointer-events:none;opacity:0.60;">
+          <path d="M2 14 L2 5 Q2 2 5 2 L14 2" stroke="${secondary || primary}" stroke-width="1.3" stroke-linecap="round"/>
+          <circle cx="5.8" cy="5.8" r="1.3" fill="${primary}"/>
+        </svg>
+        <svg xmlns="http://www.w3.org/2000/svg" width="128" height="78" viewBox="0 0 128 78" fill="none" style="position:absolute;top:-6px;right:-6px;pointer-events:none;opacity:0.24;">
+          <path d="M124 8 Q78 18 36 58" stroke="${primary}" stroke-width="1.6" stroke-linecap="round"/>
+          <path d="M126 18 Q86 28 56 62" stroke="${secondary || '#f43f5e'}" stroke-width="1.1" stroke-linecap="round"/>
+          <path d="M44 46 C62 34, 82 48, 106 30" stroke="#e11d48" stroke-width="0.95" stroke-dasharray="3 2.5" opacity="0.85"/>
+          <path d="M36 52 L37.6 56.2 L41.8 57.8 L37.6 59.4 L36 63.6 L34.4 59.4 L30.2 57.8 L34.4 56.2 Z" fill="${primary}"/>
+          <circle cx="56" cy="62" r="2.1" fill="${secondary || '#fb7185'}"/>
+          <circle cx="92" cy="18" r="1.3" fill="${primary}"/>
+          <circle cx="74" cy="26" r="1.1" fill="${secondary || primary}"/>
         </svg>
       `;
     }

@@ -32,7 +32,18 @@ fn validate_fields(fields: &Map<String, Value>, legacy: bool) -> Result<()> {
             }),
             "inputStyle" => matches!(
                 value.as_str(),
-                Some("sync" | "double_gold" | "glass" | "minimal")
+                Some(
+                    "sync"
+                        | "double_gold"
+                        | "glass"
+                        | "minimal"
+                        | "yn_kataware"
+                        | "yn_tiamat"
+                        | "yn_musubi"
+                        | "yn_horizon"
+                        | "yn_shrine"
+                        | "yn_itomori"
+                )
             ),
             "dimming" => matches!(value.as_u64(), Some(15..=92)),
             "glassBlur" => matches!(value.as_u64(), Some(0..=16)),

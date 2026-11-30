@@ -121,8 +121,12 @@ test('built-in presets keep order, wallpaper assets and CSS after validation', (
     }
   }
   const ui = renderer({}, {}, themes);
-  assert.equal(Object.keys(ui.THEMES).length, 12);
+  assert.equal(Object.keys(ui.THEMES).length, 18);
   assert.equal(Object.keys(ui.THEMES)[0], 'Itachi Blood Moon');
+  for (const styleKey of ['yn_kataware', 'yn_tiamat', 'yn_musubi', 'yn_horizon', 'yn_shrine', 'yn_itomori']) {
+    ui.applyTheme({ inputStyle: styleKey });
+    assert.equal(ui.getState().inputStyle, styleKey);
+  }
   for (const [name, preset] of Object.entries(themes)) {
     for (const key of ['primary', 'frameBg', 'overlayRgb', 'pureBg', 'wallpaper', 'sticker', 'cornerSvg']) {
       if (preset[key]) assert.equal(ui.THEMES[name][key], preset[key], name + ' ' + key);

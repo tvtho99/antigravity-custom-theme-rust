@@ -41,10 +41,17 @@ impl AppPaths {
             .map(PathBuf::from)
             .unwrap_or_else(|| root.join("theme_config.json"));
         let dist_dir = root.join("dist");
-        let source = env::var_os("AGY_THEME_SOURCE_DIR")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| root.clone());
+        let source = if root.join("themes").join("themes.json").is_file()
+            && root.join("engine").join("core.js").is_file()
+        {
+            root.clone()
+        } else {
+            env::var_os("AGY_THEME_SOURCE_DIR")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(normalize_path)
+                .unwrap_or_else(|| root.clone())
+        };
         Self {
             themes_json: source.join("themes").join("themes.json"),
             engine_js: source.join("engine").join("core.js"),
@@ -582,5 +589,40 @@ mod tests {
         };
         assert!(session.allows_url("https://127.0.0.1:3000/workbench"));
         assert!(!session.allows_url("https://127.0.0.1:30000/workbench"));
+    }
+
+    #[test]
+    fn worktree_root_with_own_sources_ignores_inherited_source_env() {
+        let base = std::env::temp_dir().join(format!("agy-src-env-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let worktree = base.join("worktree");
+        let runtime_only = base.join("runtime");
+        let inherited = base.join("inherited");
+        fs::create_dir_all(worktree.join("themes")).unwrap();
+        fs::create_dir_all(worktree.join("engine")).unwrap();
+        fs::create_dir_all(&runtime_only).unwrap();
+        fs::create_dir_all(&inherited).unwrap();
+        fs::write(worktree.join("themes").join("themes.json"), b"{}").unwrap();
+        fs::write(worktree.join("engine").join("core.js"), b"").unwrap();
+
+        let prev = env::var_os("AGY_THEME_SOURCE_DIR");
+        env::set_var("AGY_THEME_SOURCE_DIR", fs::canonicalize(&inherited).unwrap());
+
+        let wt_paths = AppPaths::discover(Some(&worktree));
+        assert_eq!(wt_paths.themes_json, wt_paths.root.join("themes").join("themes.json"));
+
+        let rt_paths = AppPaths::discover(Some(&runtime_only));
+        assert_eq!(
+            rt_paths.themes_json,
+            normalize_path(fs::canonicalize(&inherited).unwrap())
+                .join("themes")
+                .join("themes.json")
+        );
+
+        match prev {
+            Some(v) => env::set_var("AGY_THEME_SOURCE_DIR", v),
+            None => env::remove_var("AGY_THEME_SOURCE_DIR"),
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }
