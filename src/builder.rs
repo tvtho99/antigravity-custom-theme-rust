@@ -1,3 +1,4 @@
+use crate::channels::{build_channels, BuiltChannel};
 use crate::config::atomic_write;
 use crate::Result;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -40,6 +41,7 @@ pub struct BuildReport {
     pub out_path: PathBuf,
     pub size_bytes: usize,
     pub theme_names: Vec<String>,
+    pub channels: Vec<BuiltChannel>,
     pub elapsed_ms: u128,
 }
 
@@ -333,10 +335,25 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
 
     atomic_write(&opts.out_path, compiled.as_bytes())?;
 
+    let src_channels = opts
+        .engine_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("channels");
+    let dist_channels = opts
+        .out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("channels");
+    let channels = build_channels(&src_channels, &dist_channels)?;
+
     Ok(BuildReport {
         out_path: opts.out_path.clone(),
         size_bytes,
         theme_names,
+        channels,
         elapsed_ms: started.elapsed().as_millis(),
     })
 }

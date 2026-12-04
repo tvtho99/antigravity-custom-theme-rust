@@ -1,5 +1,7 @@
 use agy_theme::builder::{build_payload, list_themes, BuildOptions, DEFAULT_MAX_DIM};
 use agy_theme::cdp::verify_live_at;
+use agy_theme::channels::{read_compiled_channel, ChannelId};
+use agy_theme::config::read_config;
 use agy_theme::daemon::{run as run_daemon, DaemonOptions};
 use agy_theme::installer::{
     install, print_status, start_daemon, stop_daemon, uninstall_with_options,
@@ -35,6 +37,7 @@ COMMANDS:
   launch      Open Antigravity and apply themes in a dedicated profile (Windows)
   verify      Live CDP inspection (themeActive, zero live blur, pills, browser hole)
   themes      List all configured presets in themes/themes.json
+  channels    List all on-demand feature channels, status, and byte budgets
 
 GLOBAL OPTIONS:
   --root <dir>    Override repository root directory (default: auto-detected)
@@ -117,11 +120,12 @@ fn run_cli() -> Result<ExitCode, String> {
             }
             let report = build_payload(&opts).map_err(|e| e.to_string())?;
             println!(
-                "[build] Built {} ({:.1} KB in {} ms) with {} theme(s): {}",
+                "[build] Built {} ({:.1} KB in {} ms) with {} theme(s) + {} channel(s): {}",
                 report.out_path.display(),
                 report.size_bytes as f64 / 1024.0,
                 report.elapsed_ms,
                 report.theme_names.len(),
+                report.channels.len(),
                 report.theme_names.join(", ")
             );
             Ok(ExitCode::SUCCESS)
@@ -261,6 +265,29 @@ fn run_cli() -> Result<ExitCode, String> {
                     kind,
                     def,
                     t.concept
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "channels" => {
+            let cfg = read_config(&paths.config_json);
+            println!("On-Demand Channels ({}):", ChannelId::ALL.len());
+            for (idx, id) in ChannelId::ALL.iter().enumerate() {
+                let enabled = id.should_enable(&cfg);
+                let state = if enabled { "ON " } else { "OFF" };
+                let compiled = read_compiled_channel(&paths.dist_channels_dir, *id)
+                    .ok()
+                    .flatten()
+                    .map(|(_, src)| format!("{:.1} KB", src.len() as f64 / 1024.0))
+                    .unwrap_or_else(|| "unbuilt".to_string());
+                println!(
+                    "  {:>2}. {:<18} [{}] {:>9} / {:>5.0} KB — {}",
+                    idx + 1,
+                    id.as_str(),
+                    state,
+                    compiled,
+                    id.budget_bytes() as f64 / 1024.0,
+                    id.label()
                 );
             }
             Ok(ExitCode::SUCCESS)

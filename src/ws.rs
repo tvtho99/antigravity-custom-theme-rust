@@ -72,7 +72,7 @@ impl Write for DeadlineIo<'_> {
 }
 
 #[cfg(windows)]
-fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
+pub(crate) fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
     #[link(name = "bcrypt")]
     extern "system" {
         fn BCryptGenRandom(
@@ -102,7 +102,7 @@ fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
+pub(crate) fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
     std::fs::File::open("/dev/urandom")?.read_exact(bytes)
 }
 

@@ -21,7 +21,167 @@ fn is_boolean_field(key: &str) -> bool {
             | "autoRotate"
             | "compactSidebar"
             | "showAiCard"
+            | "mascotHabitat"
+            | "mascotHop"
+            | "mascotThemeTint"
+            | "workbenchEnhancer"
+            | "contextMenu"
+            | "smoothCaret"
+            | "streamFade"
+            | "codeLigatures"
+            | "projectPartitions"
+            | "inlineDiff"
+            | "periodicPicker"
+            | "effortSlider"
+            | "effortMemory"
+            | "videoWallpaper"
+            | "contextVial"
     )
+}
+
+/// Validates and canonicalizes a Pixel Companions roster spec:
+/// `"off"`, `"crab"`, `"minis"`, `"quad"`, `"quad-minis"`, or `"r:[ckdw][0-4](,...) (+m)"`.
+pub fn normalize_mascot_spec(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed == "dual" {
+        return Some("crab".to_string());
+    }
+    if matches!(trimmed, "off" | "crab" | "minis" | "quad" | "quad-minis") {
+        return Some(trimmed.to_string());
+    }
+    let body = trimmed.strip_prefix("r:")?;
+    if body.is_empty() || body.len() > 32 {
+        return None;
+    }
+    let (species_part, has_minis) = match body.strip_suffix("+m") {
+        Some(prefix) => (prefix, true),
+        None => (body, false),
+    };
+    let mut counts = [0u8; 4]; // [c, k, d, w]
+    let mut seen = [false; 4];
+    let mut raw_total = 0u8;
+    let mut total = 0u8;
+    if !species_part.is_empty() {
+        for tok in species_part.split(',') {
+            let bytes = tok.as_bytes();
+            if bytes.len() != 2 {
+                return None;
+            }
+            let idx = match bytes[0] {
+                b'c' => 0,
+                b'k' => 1,
+                b'd' => 2,
+                b'w' => 3,
+                _ => return None,
+            };
+            if seen[idx] || !bytes[1].is_ascii_digit() {
+                return None;
+            }
+            let cnt = bytes[1] - b'0';
+            if cnt > 4 {
+                return None;
+            }
+            seen[idx] = true;
+            raw_total = raw_total.saturating_add(cnt);
+            let clamped = u8::from(cnt > 0);
+            counts[idx] = clamped;
+            total = total.saturating_add(clamped);
+        }
+    }
+    if raw_total > 6 || total > 4 {
+        return None;
+    }
+    if total == 0 && !has_minis {
+        return Some("off".to_string());
+    }
+    if counts == [1, 1, 0, 0] {
+        return Some(if has_minis { "minis" } else { "crab" }.to_string());
+    }
+    if counts == [1, 1, 1, 1] {
+        return Some(if has_minis { "quad-minis" } else { "quad" }.to_string());
+    }
+    let mut parts = Vec::with_capacity(4);
+    for (idx, code) in ['c', 'k', 'd', 'w'].iter().enumerate() {
+        if counts[idx] > 0 {
+            parts.push(format!("{code}{}", counts[idx]));
+        }
+    }
+    let mut out = String::from("r:");
+    out.push_str(&parts.join(","));
+    if has_minis {
+        out.push_str("+m");
+    }
+    Some(out)
+}
+
+/// Validates a custom CSS font-family list against CSS injection tokens.
+pub fn is_safe_font_custom(raw: &str) -> bool {
+    if raw.len() > 160 {
+        return false;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if [
+        "url(",
+        "expression(",
+        "@import",
+        "@charset",
+        "@font-face",
+        "@media",
+        "@layer",
+        "javascript:",
+        "data:",
+    ]
+    .iter()
+    .any(|bad| lower.contains(bad))
+    {
+        return false;
+    }
+    if trimmed.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                ';' | '{' | '}' | '(' | ')' | '\\' | '<' | '>' | '`' | '$' | '"' | '\''
+            )
+    }) {
+        return false;
+    }
+    let mut count = 0usize;
+    for seg in trimmed.split(',') {
+        let item = seg.trim();
+        if item.is_empty() {
+            continue;
+        }
+        count += 1;
+        if count > 8 || item.len() > 64 {
+            return false;
+        }
+        if !item
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_safe_local_video_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.len() > 512 || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.ends_with(".mp4") || lower.ends_with(".webm")
 }
 
 fn validate_fields(fields: &Map<String, Value>, legacy: bool) -> Result<()> {
@@ -51,6 +211,40 @@ fn validate_fields(fields: &Map<String, Value>, legacy: bool) -> Result<()> {
             "avatarRadius" => matches!(value.as_u64(), Some(0..=50)),
             "autoRotateMin" => matches!(value.as_u64(), Some(0 | 2 | 5 | 10 | 15 | 30)),
             "quotaSyncSeconds" => matches!(value.as_u64(), Some(30 | 60 | 180 | 300 | 900 | 1800)),
+            "mascot" => value
+                .as_str()
+                .is_some_and(|s| normalize_mascot_spec(s).is_some()),
+            "mascotHabitatMode" => matches!(
+                value.as_str(),
+                Some(
+                    "auto"
+                        | "lamp"
+                        | "lantern"
+                        | "candle"
+                        | "campfire"
+                        | "crystal"
+                        | "starjar"
+                        | "cactus"
+                        | "hourglass"
+                        | "coffee"
+                        | "books"
+                        | "vinyl"
+                )
+            ),
+            "mascotStickerMode" => matches!(value.as_str(), Some("coexist" | "replace")),
+            "mascotScale" => matches!(value.as_u64(), Some(2..=4)),
+            "chatFont" => matches!(
+                value.as_str(),
+                Some("default" | "system-sans" | "inter" | "noto-sans" | "custom")
+            ),
+            "codeFont" => matches!(
+                value.as_str(),
+                Some("default" | "jetbrains" | "cascadia" | "sfmono" | "custom")
+            ),
+            "chatFontCustom" | "codeFontCustom" => value.as_str().is_some_and(is_safe_font_custom),
+            "cornerStyle" => matches!(value.as_str(), Some("sharp" | "balanced" | "soft")),
+            "videoWallpaperPath" => value.as_str().is_some_and(is_safe_local_video_path),
+            "convOverlay" => matches!(value.as_u64(), Some(0..=100)),
             "customWp" | "userAvatar" | "agentAvatar" => value.as_str().is_some_and(|image| {
                 image.is_empty()
                     || (key != "customWp" && image == "none")
@@ -87,6 +281,8 @@ fn parse_map(raw: &str, legacy: bool) -> Result<Map<String, Value>> {
                     | "avatarRadius"
                     | "autoRotateMin"
                     | "quotaSyncSeconds"
+                    | "mascotScale"
+                    | "convOverlay"
             ) {
                 if let Ok(number) = text.parse::<u64>() {
                     *value = Value::from(number);
@@ -351,5 +547,51 @@ mod tests {
         assert_eq!(config.get("dimming"), Some(&json!(60)));
         assert_eq!(config.get("wpEnabled"), Some(&json!(false)));
         assert_eq!(config.get("autoRotateMin"), Some(&json!(10)));
+    }
+
+    #[test]
+    fn validates_pixel_companions_and_typography_fields() {
+        assert_eq!(normalize_mascot_spec("dual").as_deref(), Some("crab"));
+        assert_eq!(
+            normalize_mascot_spec("quad-minis").as_deref(),
+            Some("quad-minis")
+        );
+        assert_eq!(normalize_mascot_spec("r:c1,k1").as_deref(), Some("crab"));
+        assert_eq!(
+            normalize_mascot_spec("r:c1,w1+m").as_deref(),
+            Some("r:c1,w1+m")
+        );
+        assert!(normalize_mascot_spec("r:z1").is_none());
+        assert!(normalize_mascot_spec("r:c9").is_none());
+
+        let valid = json!({
+            "mascot": "quad-minis",
+            "mascotHabitat": true,
+            "mascotHabitatMode": "campfire",
+            "mascotHop": true,
+            "mascotThemeTint": true,
+            "mascotStickerMode": "coexist",
+            "mascotScale": 3,
+            "chatFont": "inter",
+            "chatFontCustom": "Inter, Segoe UI",
+            "codeFont": "jetbrains",
+            "codeLigatures": true,
+            "cornerStyle": "soft",
+            "convOverlay": 25
+        })
+        .to_string();
+        assert!(parse_config_patch(&valid).is_ok());
+
+        // Reject CSS injection in custom font
+        let bad_font = json!({"chatFontCustom": "Inter; background: url(http://evil)"}).to_string();
+        assert!(parse_config_patch(&bad_font).is_err());
+
+        // Reject UNC path for video wallpaper
+        let bad_video = json!({"videoWallpaperPath": r"\\evil\share\bg.mp4"}).to_string();
+        assert!(parse_config_patch(&bad_video).is_err());
+
+        // Reject non-video extension
+        let bad_ext = json!({"videoWallpaperPath": r"C:\Users\me\secret.txt"}).to_string();
+        assert!(parse_config_patch(&bad_ext).is_err());
     }
 }

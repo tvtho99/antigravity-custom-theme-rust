@@ -553,3 +553,68 @@ fn test_websocket_reassembles_fragmented_message() {
     }
     worker.join().unwrap();
 }
+
+#[test]
+fn test_all_on_demand_channels_compile_within_budget_and_have_no_has_selectors() {
+    use agy_theme::channels::{build_channels, read_compiled_channel, ChannelId};
+    use std::path::Path;
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src_channels = repo_root.join("engine").join("channels");
+    let out_channels = std::env::temp_dir().join(format!("agy_all_ch_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_channels);
+
+    let built = build_channels(&src_channels, &out_channels).expect("build_channels");
+    assert_eq!(
+        built.len(),
+        ChannelId::ALL.len(),
+        "expected every declared channel to have source files and build cleanly"
+    );
+
+    for entry in &built {
+        assert!(
+            entry.bytes <= entry.budget_bytes,
+            "channel {} exceeded budget: {} > {}",
+            entry.id.as_str(),
+            entry.bytes,
+            entry.budget_bytes
+        );
+        let (_hash, code) = read_compiled_channel(&out_channels, entry.id)
+            .unwrap()
+            .expect("compiled channel file");
+        assert!(
+            !code.contains(":has("),
+            "channel {} must not contain :has() selectors",
+            entry.id.as_str()
+        );
+        assert!(
+            !code.contains("backdrop-filter"),
+            "channel {} must preserve Zero Live Blur discipline",
+            entry.id.as_str()
+        );
+    }
+
+    // Specifically assert Pixel Companions channel contains core features
+    let (_h, mascot_code) = read_compiled_channel(&out_channels, ChannelId::Mascot)
+        .unwrap()
+        .unwrap();
+    for needle in [
+        "__AGY_MASCOT_HOP__",
+        "__AGY_MASCOT__",
+        "clawd",
+        "dragon",
+        "whale",
+        "cowboy",
+        "shades",
+        "wizard",
+        "evalChromaRgb",
+        "HABITAT_SPRITES",
+    ] {
+        assert!(
+            mascot_code.contains(needle),
+            "mascot channel missing expected feature token: {needle}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&out_channels);
+}

@@ -5,9 +5,12 @@ use crate::cdp::{
     connect_ws_checked, discover_session_pages, is_quota_sync_target, refresh_quota_in_background,
     CdpTarget, REMOVE_THEME_EXPR,
 };
+use crate::channels::{dir_stamp, read_compiled_channel, ChannelId};
 use crate::config::{append_log, load_config, parse_config_patch, save_config_merge};
 use crate::daemon_control::DaemonLease;
+use crate::media_server::MediaServer;
 use crate::paths::{read_verified_session, AppPaths, VerifiedSession};
+use crate::rpc::{dispatch_rpc, INLINE_DIFF_BINDING, MEDIA_BINDING, PARTITIONS_BINDING};
 use crate::sys::{register_shutdown_flag, trim_working_set};
 use crate::ws::{WsClient, WsEvent};
 use crate::Result;
@@ -25,6 +28,7 @@ const MAX_SESSIONS: usize = 64;
 const DEFAULT_QUOTA_SYNC_SECONDS: u64 = 60;
 const RETRY_QUOTA_SYNC_SECONDS: u64 = 10;
 const INSTALL_ENGINE: &str = "agySaveThemeConfig";
+const EXTRA_BINDINGS: [&str; 3] = [PARTITIONS_BINDING, INLINE_DIFF_BINDING, MEDIA_BINDING];
 
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
@@ -36,6 +40,7 @@ pub struct DaemonOptions {
 #[derive(Default)]
 struct Pending {
     reinject: bool,
+    sync_channels: bool,
     close: bool,
     patch: Map<String, Value>,
     quota: Option<Value>,
@@ -49,12 +54,53 @@ struct SessionShared {
     commit_gate: Mutex<()>,
     config_dirty: AtomicBool,
     latest_quota: Mutex<Option<Value>>,
+    media_server: Mutex<Option<MediaServer>>,
     echo: bool,
 }
 
 fn queue_config_patch(sessions: &SessionMap, patch: &Map<String, Value>) {
     for queue in sessions.lock().unwrap().values() {
-        queue.lock().unwrap().patch.extend(patch.clone());
+        let mut locked = queue.lock().unwrap();
+        locked.patch.extend(patch.clone());
+        locked.sync_channels = true;
+    }
+}
+
+fn queue_channel_sync(sessions: &SessionMap) {
+    for queue in sessions.lock().unwrap().values() {
+        queue.lock().unwrap().sync_channels = true;
+    }
+}
+
+fn handle_media_rpc(shared: &SessionShared, req: &Value) -> Value {
+    match req.get("action").and_then(Value::as_str) {
+        Some("set") => {
+            let path = req.get("path").and_then(Value::as_str).unwrap_or("");
+            let mut guard = shared.media_server.lock().unwrap();
+            if path.trim().is_empty() {
+                if let Some(srv) = guard.as_ref() {
+                    let _ = srv.set_media_file("");
+                }
+                return json!({ "ok": true, "url": "" });
+            }
+            if guard.is_none() {
+                match MediaServer::start() {
+                    Ok(srv) => *guard = Some(srv),
+                    Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+                }
+            }
+            match guard.as_ref().unwrap().set_media_file(path) {
+                Ok(url) => json!({ "ok": true, "url": url }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
+        }
+        Some("clear") => {
+            if let Some(srv) = shared.media_server.lock().unwrap().as_ref() {
+                let _ = srv.set_media_file("");
+            }
+            json!({ "ok": true, "url": "" })
+        }
+        _ => json!({ "ok": false, "error": "unknown_action" }),
     }
 }
 
@@ -229,6 +275,60 @@ fn compile_theme(
     )
 }
 
+fn sync_session_channels(
+    ws: &mut WsClient,
+    next: &mut u64,
+    context: &ExecutionContext,
+    paths: &AppPaths,
+    mounted: &mut HashMap<ChannelId, String>,
+) -> Result<()> {
+    let config = load_config(&paths.config_json).unwrap_or_default();
+    let mut changed = false;
+    for id in ChannelId::ALL {
+        let enabled = id.should_enable(&config);
+        if !enabled {
+            if mounted.remove(&id).is_some() {
+                let teardown = format!(
+                    "return window.__AGY_CHANNELS__?.teardown?.('{}') ?? false;",
+                    id.as_str()
+                );
+                let _ = call(ws, next, context, &teardown, Value::Null);
+                changed = true;
+            }
+            continue;
+        }
+        let Ok(Some((hash, source))) = read_compiled_channel(&paths.dist_channels_dir, id) else {
+            continue;
+        };
+        if mounted.get(&id).is_some_and(|cur| cur == &hash) {
+            continue;
+        }
+        let body = format!(
+            "(function(origin, agyChannelConfig, agyChannelHash) {{ if (window !== window.top || location.origin !== origin) return false; try {{ {source}\n return true; }} catch (e) {{ return false; }} }})({origin_json}, {cfg_json}, {hash_json})",
+            origin_json = serde_json::to_string(&context.origin).unwrap_or_else(|_| "\"\"".into()),
+            cfg_json = serde_json::to_string(&Value::Object(config.clone())).unwrap_or_else(|_| "{}".into()),
+            hash_json = serde_json::to_string(&hash).unwrap_or_else(|_| "\"\"".into()),
+        );
+        send(
+            ws,
+            next,
+            "Runtime.evaluate",
+            json!({
+                "uniqueContextId": context.unique_id,
+                "expression": body,
+                "returnByValue": true,
+                "allowUnsafeEvalBlockedByCSP": false
+            }),
+        )?;
+        mounted.insert(id, hash);
+        changed = true;
+    }
+    if changed {
+        trim_working_set();
+    }
+    Ok(())
+}
+
 fn spawn_session(page: CdpTarget, session: Arc<VerifiedSession>, shared: Arc<SessionShared>) {
     let pending = Arc::new(Mutex::new(Pending::default()));
     let mut map = shared.sessions.lock().unwrap();
@@ -290,6 +390,8 @@ fn run_session_loop(
     let mut injection = None::<u64>;
     let mut ready = false;
     let mut reinject = true;
+    let mut sync_channels = false;
+    let mut mounted_channels: HashMap<ChannelId, String> = HashMap::new();
     let mut config_patch = Map::new();
     let mut quota_patch = shared.latest_quota.lock().unwrap().clone();
 
@@ -320,6 +422,7 @@ fn run_session_loop(
             return Ok(());
         }
         reinject |= changes.reinject;
+        sync_channels |= changes.sync_channels;
         config_patch.extend(changes.patch);
         if let Some(quota) = changes.quota {
             quota_patch = Some(quota);
@@ -332,8 +435,18 @@ fn run_session_loop(
                     "Runtime.addBinding",
                     json!({"name": INSTALL_ENGINE, "executionContextId": context.id}),
                 )?);
+                for extra in EXTRA_BINDINGS {
+                    let _ = send(
+                        &mut ws,
+                        &mut next,
+                        "Runtime.addBinding",
+                        json!({"name": extra, "executionContextId": context.id}),
+                    );
+                }
                 active = Some(context.id);
                 reinject = true;
+                sync_channels = false;
+                mounted_channels.clear();
                 ready = false;
                 compilation = None;
                 injection = None;
@@ -344,6 +457,7 @@ fn run_session_loop(
                 && injection.is_none()
                 && paths.payload_js.is_file()
             {
+                mounted_channels.clear();
                 match compile_theme(&mut ws, &mut next, context, paths) {
                     Ok(id) => compilation = Some(id),
                     Err(_) => append_log(
@@ -362,6 +476,17 @@ fn run_session_loop(
                     "return window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__?.(value, {skipSave: true});",
                     Value::Object(std::mem::take(&mut config_patch)),
                 )?;
+                sync_channels = true;
+            }
+            if ready && sync_channels {
+                sync_channels = false;
+                let _ = sync_session_channels(
+                    &mut ws,
+                    &mut next,
+                    context,
+                    paths,
+                    &mut mounted_channels,
+                );
             }
             if ready {
                 if let Some(quota) = quota_patch.take() {
@@ -451,6 +576,7 @@ fn run_session_loop(
                             == Some(true);
                         injection = None;
                         if ready {
+                            sync_channels = true;
                             if quota_patch.is_none() {
                                 quota_patch = shared.latest_quota.lock().unwrap().clone();
                             }
@@ -477,6 +603,8 @@ fn run_session_loop(
                         compilation = None;
                         injection = None;
                         ready = false;
+                        sync_channels = false;
+                        mounted_channels.clear();
                         quota_patch = shared.latest_quota.lock().unwrap().clone();
                     }
                     Some("Runtime.executionContextDestroyed") => {
@@ -488,6 +616,8 @@ fn run_session_loop(
                             compilation = None;
                             injection = None;
                             ready = false;
+                            sync_channels = false;
+                            mounted_channels.clear();
                             quota_patch = shared.latest_quota.lock().unwrap().clone();
                         }
                     }
@@ -517,6 +647,35 @@ fn run_session_loop(
                             shared.config_dirty.store(true, Ordering::Release);
                         } else {
                             append_log(&paths.log_file, "Could not save theme configuration", echo);
+                        }
+                    }
+                    Some("Runtime.bindingCalled")
+                        if ready
+                            && active.is_some()
+                            && params["executionContextId"].as_u64() == active
+                            && params["name"]
+                                .as_str()
+                                .is_some_and(|n| EXTRA_BINDINGS.contains(&n)) =>
+                    {
+                        let Some(bname) = params["name"].as_str() else {
+                            continue;
+                        };
+                        let Some(raw) = params["payload"].as_str() else {
+                            continue;
+                        };
+                        let Some(ctx) = context.as_ref() else {
+                            continue;
+                        };
+                        if let Some((req_id, resp)) = dispatch_rpc(bname, raw, paths, &mut |req| {
+                            handle_media_rpc(shared, req)
+                        }) {
+                            let _ = call(
+                                &mut ws,
+                                &mut next,
+                                ctx,
+                                "return window.__AGY_RPC_RESOLVE__?.(value.reqId, value.response) ?? false;",
+                                json!({ "reqId": req_id, "response": resp }),
+                            );
                         }
                     }
                     _ => {}
@@ -558,6 +717,7 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         commit_gate: Mutex::new(()),
         config_dirty: AtomicBool::new(false),
         latest_quota: Mutex::new(None),
+        media_server: Mutex::new(None),
         echo: opts.echo_stdout,
     });
 
@@ -576,6 +736,8 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
     let mut last_payload_stamp = file_stamp(&paths.payload_js);
     let mut last_themes_stamp = file_stamp(&paths.themes_json);
     let mut last_engine_stamp = file_stamp(&paths.engine_js);
+    let mut last_src_channels_stamp = dir_stamp(&paths.engine_channels_dir);
+    let mut last_dist_channels_stamp = dir_stamp(&paths.dist_channels_dir);
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     let mut last_config_stamp = file_stamp(&paths.config_json);
     let initial_config = load_config(&paths.config_json).unwrap_or_default();
@@ -594,9 +756,14 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         if opts.watch_themes {
             let cur_themes = file_stamp(&paths.themes_json);
             let cur_engine = file_stamp(&paths.engine_js);
-            if cur_themes != last_themes_stamp || cur_engine != last_engine_stamp {
+            let cur_src_channels = dir_stamp(&paths.engine_channels_dir);
+            if cur_themes != last_themes_stamp
+                || cur_engine != last_engine_stamp
+                || cur_src_channels != last_src_channels_stamp
+            {
                 last_themes_stamp = cur_themes;
                 last_engine_stamp = cur_engine;
+                last_src_channels_stamp = cur_src_channels;
                 thread::sleep(Duration::from_millis(120));
                 let build_opts = BuildOptions {
                     themes_path: paths.themes_json.clone(),
@@ -608,8 +775,9 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                     Ok(rep) => append_log(
                         &paths.log_file,
                         &format!(
-                            "Auto-rebuilt payload ({:.1} KB in {} ms).",
+                            "Auto-rebuilt payload ({:.1} KB + {} channels in {} ms).",
                             rep.size_bytes as f64 / 1024.0,
+                            rep.channels.len(),
                             rep.elapsed_ms
                         ),
                         opts.echo_stdout,
@@ -638,6 +806,14 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
             for tx in map.values() {
                 tx.lock().unwrap().reinject = true;
             }
+        }
+
+        // Hot-reload on-demand channel bundles when dist/channels/* changes.
+        let cur_dist_channels = dir_stamp(&paths.dist_channels_dir);
+        if !cur_dist_channels.is_empty() && cur_dist_channels != last_dist_channels_stamp {
+            thread::sleep(Duration::from_millis(100));
+            last_dist_channels_stamp = dir_stamp(&paths.dist_channels_dir);
+            queue_channel_sync(&sessions);
         }
 
         // Reap finished background quota worker immediately so live windows update within <=150ms.
@@ -736,6 +912,7 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                 );
                 quota_enabled = new_enabled;
                 quota_interval = new_interval;
+                queue_channel_sync(&sessions);
             }
         }
 
@@ -826,6 +1003,9 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         opts.echo_stdout,
     );
     let closing = close_all_sessions(&sessions);
+    if let Some(srv) = shared.media_server.lock().unwrap().take() {
+        srv.stop();
+    }
     if let Some((_, worker)) = quota_sync {
         let _ = worker.join();
     }

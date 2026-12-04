@@ -58,6 +58,9 @@ pub const INSPECT_EXPR: &str = r#"(() => {
         hasLiveBlurRule,
         settingsTriggerPresent: Boolean(document.getElementById('agy-custom-theme-sidebar-btn')),
         composerPresent: Boolean(document.querySelector('div.relative.flex.flex-col.rounded-lg.border')),
+        activeChannels: typeof window.__AGY_CHANNELS__?.list === 'function' ? window.__AGY_CHANNELS__.list() : [],
+        mascotActive: Boolean(document.querySelector('[data-agy-mascot-stage="1"]')),
+        mascotActors: document.querySelectorAll('[data-agy-mascot-actor]').length,
     };
 })()"#;
 

@@ -296,6 +296,9 @@ fn launch_in_account(
     if started_here {
         start_daemon(&runtime, true)?;
     }
+    if let Err(error) = ensure_default_sidebar_grouping(&profile) {
+        eprintln!("[launch] Warning: could not seed default sidebar grouping: {error}");
+    }
     let profile_argument = {
         let mut argument = std::ffi::OsString::from("--user-data-dir=");
         argument.push(profile);
@@ -318,6 +321,41 @@ fn launch_in_account(
     }
     println!("[launch] Opened Antigravity with the dedicated theme profile.");
     Ok(())
+}
+
+fn ensure_default_sidebar_grouping(profile: &Path) -> Result<()> {
+    const STORAGE_FILE: &str = "app_storage.json";
+    const GROUP_BY_KEY: &str = "projectsGroupBy";
+    const DEFAULT_GROUP_BY: &str = "project";
+
+    let storage_path = profile.join(STORAGE_FILE);
+    let mut storage = match fs::symlink_metadata(&storage_path) {
+        Ok(metadata) if metadata.is_file() && !is_reparse_point(&metadata) => {
+            let raw = crate::builder::read_bounded_file(&storage_path, 16 * 1024 * 1024)?;
+            let parsed: serde_json::Value = serde_json::from_slice(&raw)?;
+            match parsed {
+                serde_json::Value::Object(map) => map,
+                _ => return Err("Theme profile app storage must be a JSON object".into()),
+            }
+        }
+        Ok(_) => return Err("Theme profile app storage must be a regular file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(error) => return Err(error.into()),
+    };
+
+    let has_grouping = storage
+        .get(GROUP_BY_KEY)
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty());
+    if has_grouping {
+        return Ok(());
+    }
+
+    storage.insert(
+        GROUP_BY_KEY.to_owned(),
+        serde_json::Value::String(DEFAULT_GROUP_BY.to_owned()),
+    );
+    crate::config::atomic_write(&storage_path, &serde_json::to_vec(&storage)?)
 }
 
 fn child_directory(parent: &Path, name: &str) -> Result<PathBuf> {
@@ -415,5 +453,39 @@ mod tests {
             quote_windows_path(r"C:\theme with spaces\"),
             "\"C:\\theme with spaces\\\\\""
         );
+    }
+
+    #[test]
+    fn seeds_projects_sidebar_grouping_only_when_missing() {
+        let base =
+            std::env::temp_dir().join(format!("agy-launcher-sidebar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let storage_path = base.join("app_storage.json");
+
+        ensure_default_sidebar_grouping(&base).unwrap();
+        let created: serde_json::Value =
+            serde_json::from_slice(&fs::read(&storage_path).unwrap()).unwrap();
+        assert_eq!(created["projectsGroupBy"], "project");
+
+        fs::write(&storage_path, r#"{"sidebarWidth":"269"}"#).unwrap();
+        ensure_default_sidebar_grouping(&base).unwrap();
+        let merged: serde_json::Value =
+            serde_json::from_slice(&fs::read(&storage_path).unwrap()).unwrap();
+        assert_eq!(merged["sidebarWidth"], "269");
+        assert_eq!(merged["projectsGroupBy"], "project");
+
+        fs::write(
+            &storage_path,
+            r#"{"projectsGroupBy":"status","sidebarWidth":"280"}"#,
+        )
+        .unwrap();
+        ensure_default_sidebar_grouping(&base).unwrap();
+        let preserved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&storage_path).unwrap()).unwrap();
+        assert_eq!(preserved["projectsGroupBy"], "status");
+        assert_eq!(preserved["sidebarWidth"], "280");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

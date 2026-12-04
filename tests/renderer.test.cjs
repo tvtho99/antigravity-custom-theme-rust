@@ -29,7 +29,7 @@ function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B
     .replace('/*__THEMES_PLACEHOLDER__*/{}', JSON.stringify(themes))
     .replace(
       '  window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;',
-      '  return { THEMES, applyTheme, getState, persistThemeConfig, readQuotaCache, removeCustomTheme, importThemeConfig, remoteImageUrl, renderThemePanels, formatAge, syncQuotaFromSettingsUI, refreshQuotaWidgets, applyExternalQuotaCache: typeof applyExternalQuotaCache === "function" ? applyExternalQuotaCache : undefined, maybeScheduleStartupQuotaSync: typeof maybeScheduleStartupQuotaSync === "function" ? maybeScheduleStartupQuotaSync : undefined };'
+      '  return { THEMES, applyTheme, getState, persistThemeConfig, readQuotaCache, removeCustomTheme, importThemeConfig, remoteImageUrl, renderThemePanels, formatAge, syncQuotaFromSettingsUI, refreshQuotaWidgets, injectMainSidebarButton, applyExternalQuotaCache: typeof applyExternalQuotaCache === "function" ? applyExternalQuotaCache : undefined, maybeScheduleStartupQuotaSync: typeof maybeScheduleStartupQuotaSync === "function" ? maybeScheduleStartupQuotaSync : undefined };'
     );
   let controls = new Map();
   let optionLabels = new Map();
@@ -63,7 +63,7 @@ function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B
     querySelectorAll: () => [],
     createElement: (tag) => tag === 'canvas'
       ? { getContext: () => ({ drawImage() {} }), toDataURL: () => imageData }
-      : { style: {}, remove() {} },
+      : { style: {}, setAttribute() {}, remove() {} },
     head: { appendChild() {} },
   };
   class TestImage {
@@ -632,4 +632,137 @@ test('startup quota sync does not click Settings while user is typing in an edit
   ui.applyTheme({}, { initial: true, skipSave: true });
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(clicked, false);
+});
+
+test('Antigravity 2.38 sidebar hides Plugins wrapper in compact mode and mounts Custom theme below it when expanded', () => {
+  const ui = renderer({ compactSidebar: true }, {}, { 'Theme A': { btnBg: 'rgba(10, 20, 30, 0.7)', borderColor: '#38bdf8' } });
+  ui.applyTheme({}, { initial: true, skipSave: true });
+  assert.match(ui.style.textContent, /\[data-testid="plugins-button"\]/);
+  assert.match(ui.style.textContent, /\[class\*="group\/plugin-row"\]/);
+  assert.match(ui.style.textContent, /\[data-testid="new-conversation-button"\]\.agy-sidebar-raised/);
+
+  let inserted = null;
+  let insertedBefore = null;
+  const nextSibling = { id: 'after-plugins' };
+  const navContainer = {
+    insertBefore: (el, ref) => {
+      inserted = el;
+      insertedBefore = ref;
+    },
+  };
+  const pluginRowWrapper = {
+    parentNode: navContainer,
+    nextSibling,
+    closest: (sel) => sel === '[class*="group/plugin-row"]' ? pluginRowWrapper : null,
+  };
+  const pluginsBtn = {
+    closest: (sel) => {
+      if (sel.includes('group/plugin-row')) return pluginRowWrapper;
+      if (sel.includes('a, button')) return pluginsBtn;
+      return null;
+    },
+    parentElement: pluginRowWrapper,
+  };
+  const sidebar = {
+    querySelector: (sel) => sel.includes('[data-testid="plugins-button"]') ? pluginsBtn : null,
+    querySelectorAll: () => [],
+  };
+  ui.document.querySelectorAll = (sel) => sel.includes('[data-testid="sidebar-split"]') ? [sidebar] : [];
+  ui.document.createElement = () => ({
+    dataset: {},
+    style: {},
+    addEventListener() {},
+    remove() {},
+  });
+
+  ui.applyTheme({ compactSidebar: false }, { skipSave: true });
+  assert.ok(inserted, 'Custom theme button should be inserted in expanded sidebar');
+  assert.equal(inserted.id, 'agy-custom-theme-sidebar-btn');
+  assert.equal(inserted.dataset.agyPlacement, 'sidebar');
+  assert.equal(insertedBefore, nextSibling, 'should insert as sibling of group/plugin-row wrapper');
+});
+
+test('custom font and mascot validation enforce Rust-parity allowlists', () => {
+  const ui = renderer();
+  let extrasEl = null;
+  ui.document.head.appendChild = (el) => { if (el.id === 'antigravity-custom-theme-extras') extrasEl = el; };
+  assert.throws(() => ui.applyTheme({ chatFontCustom: 'Inter!evil:1' }, { skipSave: true }));
+  assert.throws(() => ui.applyTheme({ mascot: 'r:c1,c1' }, { skipSave: true }));
+  assert.throws(() => ui.applyTheme({ videoWallpaperPath: 'C:\\a\nb.mp4' }, { skipSave: true }));
+  ui.applyTheme({ chatFont: 'custom', chatFontCustom: 'Inter, , Segoe UI', mascot: 'r:c1,w1+m' }, { skipSave: true });
+  assert.equal(ui.getState().chatFontCustom, 'Inter, , Segoe UI');
+  assert.equal(ui.getState().mascot, 'r:c1,w1+m');
+  assert.ok(extrasEl && extrasEl.textContent.includes("'Inter', 'Segoe UI', system-ui, sans-serif"));
+  assert.ok(!extrasEl.textContent.includes("''"));
+});
+
+test('context_vial reads nested fiveHour.pct/weekly.pct and effort_slider avoids agy_effort_memory_v1 collision', () => {
+  const vialSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'context_vial.js'), 'utf8');
+  const effortSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'effort_slider.js'), 'utf8');
+  assert.doesNotMatch(effortSrc, /['"]agy_effort_memory_v1['"]/, 'effort_slider must not collide with core STORAGE_EFFORT_MEMORY');
+  assert.match(effortSrc, /['"]agy_effort_model_map_v1['"]/);
+
+  const storage = new Map([
+    ['agy_quota_cache_v1', JSON.stringify({
+      syncedAt: Date.now(),
+      plan: 'Pro',
+      groups: [{ fullLabel: 'Claude Models', label: 'Claude', fiveHour: { pct: 40 }, weekly: { pct: 75 } }],
+    })],
+  ]);
+  const created = [];
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      listeners: {},
+      textContent: '',
+      setAttribute() {},
+      appendChild(ch) { this.children.push(ch); return ch; },
+      addEventListener(ev, fn) { this.listeners[ev] = fn; },
+      getContext() {
+        return {
+          clearRect() {}, save() {}, restore() {}, beginPath() {}, roundRect() {}, clip() {},
+          moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {}, fillRect() {},
+          createLinearGradient() { return { addColorStop() {} }; },
+        };
+      },
+      remove() {},
+    };
+    created.push(el);
+    return el;
+  };
+  const win = {
+    addEventListener() {},
+    __AGY_CHANNELS__: {
+      getContext: () => ({ contextVial: true, themePrimary: '#38bdf8' }),
+      register(_id, factory) { this.inst = factory(); this.inst.applyConfig({ contextVial: true, themePrimary: '#38bdf8' }); },
+      teardown() { this.inst?.dispose?.(); },
+    },
+  };
+  const doc = {
+    hidden: false,
+    hasFocus: () => true,
+    head: { appendChild() {} },
+    body: { appendChild(el) { this._last = el; } },
+    documentElement: { appendChild() {} },
+    getElementById: () => null,
+    createElement: makeEl,
+    addEventListener() {},
+  };
+  vm.runInNewContext(vialSrc, {
+    window: win,
+    document: doc,
+    localStorage: { getItem: (k) => storage.get(k) ?? null },
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    AbortController,
+  });
+  const btn = created.find((el) => el.id === 'agy-context-vial-btn');
+  assert.ok(btn, 'vial button should mount');
+  btn.listeners.click({ stopPropagation() {} });
+  const texts = created.map((el) => el.textContent).filter(Boolean);
+  assert.ok(texts.includes('40%'), `expected popover header to reflect 40% quota, got: ${texts.join(', ')}`);
+  assert.ok(texts.includes('5h: 40% · 1w: 75%'), `expected nested fiveHour/weekly pct, got: ${texts.join(', ')}`);
+  win.__AGY_CHANNELS__.teardown();
 });

@@ -1,0 +1,383 @@
+use crate::builder::read_bounded_file;
+use crate::config::atomic_write;
+use crate::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+const MAX_CHANNEL_SOURCE_BYTES: usize = 512 * 1024;
+const MAX_CHANNEL_BUNDLE_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChannelId {
+    Mascot,
+    Workbench,
+    ContextMenu,
+    TypingPolish,
+    ProjectPartitions,
+    InlineDiff,
+    PeriodicPicker,
+    EffortSlider,
+    VideoWallpaper,
+    ContextVial,
+}
+
+impl ChannelId {
+    pub const ALL: [ChannelId; 10] = [
+        ChannelId::Mascot,
+        ChannelId::Workbench,
+        ChannelId::ContextMenu,
+        ChannelId::TypingPolish,
+        ChannelId::ProjectPartitions,
+        ChannelId::InlineDiff,
+        ChannelId::PeriodicPicker,
+        ChannelId::EffortSlider,
+        ChannelId::VideoWallpaper,
+        ChannelId::ContextVial,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ChannelId::Mascot => "mascot",
+            ChannelId::Workbench => "workbench",
+            ChannelId::ContextMenu => "contextMenu",
+            ChannelId::TypingPolish => "typingPolish",
+            ChannelId::ProjectPartitions => "projectPartitions",
+            ChannelId::InlineDiff => "inlineDiff",
+            ChannelId::PeriodicPicker => "periodicPicker",
+            ChannelId::EffortSlider => "effortSlider",
+            ChannelId::VideoWallpaper => "videoWallpaper",
+            ChannelId::ContextVial => "contextVial",
+        }
+    }
+
+    pub const fn file_stem(self) -> &'static str {
+        match self {
+            ChannelId::Mascot => "mascot",
+            ChannelId::Workbench => "workbench",
+            ChannelId::ContextMenu => "context_menu",
+            ChannelId::TypingPolish => "typing_polish",
+            ChannelId::ProjectPartitions => "partitions",
+            ChannelId::InlineDiff => "inline_diff",
+            ChannelId::PeriodicPicker => "periodic_picker",
+            ChannelId::EffortSlider => "effort_slider",
+            ChannelId::VideoWallpaper => "video_wallpaper",
+            ChannelId::ContextVial => "context_vial",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ChannelId::Mascot => "Pixel Companions (Mascot Rig & Hop)",
+            ChannelId::Workbench => "Workbench Enhancer (Code Fold & Outline)",
+            ChannelId::ContextMenu => "Context Menu & /btw Shortcuts",
+            ChannelId::TypingPolish => "Smooth Caret & Velvet Stream Fade",
+            ChannelId::ProjectPartitions => "Sidebar Project Partitions (3-Level)",
+            ChannelId::InlineDiff => "Inline Diff Preview",
+            ChannelId::PeriodicPicker => "2D Flat Periodic Model Picker",
+            ChannelId::EffortSlider => "Reasoning Effort Slider",
+            ChannelId::VideoWallpaper => "Live Video Wallpaper (MP4/WebM)",
+            ChannelId::ContextVial => "512K Context Vial & Forecast",
+        }
+    }
+
+    pub const fn source_files(self) -> &'static [&'static str] {
+        match self {
+            ChannelId::Mascot => &["mascot_hop.js", "mascot_rig.js"],
+            ChannelId::Workbench => &["workbench.js"],
+            ChannelId::ContextMenu => &["context_menu.js"],
+            ChannelId::TypingPolish => &["typing_polish.js"],
+            ChannelId::ProjectPartitions => &["partitions.js"],
+            ChannelId::InlineDiff => &["inline_diff.js"],
+            ChannelId::PeriodicPicker => &["periodic_picker.js"],
+            ChannelId::EffortSlider => &["effort_slider.js"],
+            ChannelId::VideoWallpaper => &["video_wallpaper.js"],
+            ChannelId::ContextVial => &["context_vial.js"],
+        }
+    }
+
+    pub const fn budget_bytes(self) -> usize {
+        match self {
+            ChannelId::Mascot => 128 * 1024,
+            ChannelId::Workbench => 48 * 1024,
+            ChannelId::ContextMenu => 24 * 1024,
+            ChannelId::TypingPolish => 24 * 1024,
+            ChannelId::ProjectPartitions => 64 * 1024,
+            ChannelId::InlineDiff => 64 * 1024,
+            ChannelId::PeriodicPicker => 64 * 1024,
+            ChannelId::EffortSlider => 48 * 1024,
+            ChannelId::VideoWallpaper => 32 * 1024,
+            ChannelId::ContextVial => 48 * 1024,
+        }
+    }
+
+    pub const fn default_enabled(self) -> bool {
+        match self {
+            ChannelId::Mascot
+            | ChannelId::Workbench
+            | ChannelId::ContextMenu
+            | ChannelId::TypingPolish
+            | ChannelId::InlineDiff
+            | ChannelId::PeriodicPicker
+            | ChannelId::EffortSlider => true,
+            ChannelId::ProjectPartitions | ChannelId::VideoWallpaper | ChannelId::ContextVial => {
+                false
+            }
+        }
+    }
+
+    pub fn should_enable(self, config: &Map<String, Value>) -> bool {
+        match self {
+            ChannelId::Mascot => config
+                .get("mascot")
+                .and_then(Value::as_str)
+                .map(|v| v != "off")
+                .unwrap_or(true),
+            ChannelId::Workbench => config
+                .get("workbenchEnhancer")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            ChannelId::ContextMenu => config
+                .get("contextMenu")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            ChannelId::TypingPolish => {
+                let caret = config
+                    .get("smoothCaret")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let fade = config
+                    .get("streamFade")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                caret || fade
+            }
+            ChannelId::ProjectPartitions => config
+                .get("projectPartitions")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            ChannelId::InlineDiff => config
+                .get("inlineDiff")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            ChannelId::PeriodicPicker => config
+                .get("periodicPicker")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            ChannelId::EffortSlider => config
+                .get("effortSlider")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            ChannelId::VideoWallpaper => config
+                .get("videoWallpaper")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            ChannelId::ContextVial => config
+                .get("contextVial")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuiltChannel {
+    pub id: ChannelId,
+    pub file: String,
+    pub hash: String,
+    pub bytes: usize,
+    pub budget_bytes: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelManifest {
+    pub channels: BTreeMap<String, BuiltChannel>,
+}
+
+/// Deterministic 64-bit FNV-1a hex hash (zero external crates).
+pub fn fnv1a_64_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+pub fn channel_dist_path(dist_channels_dir: &Path, id: ChannelId) -> PathBuf {
+    dist_channels_dir.join(format!("{}.js", id.file_stem()))
+}
+
+pub fn channel_manifest_path(dist_channels_dir: &Path) -> PathBuf {
+    dist_channels_dir.join("manifest.json")
+}
+
+/// Compiles all present `engine/channels/*` source modules into `dist/channels/*.js`
+/// and writes `dist/channels/manifest.json`.
+pub fn build_channels(
+    src_channels_dir: &Path,
+    dist_channels_dir: &Path,
+) -> Result<Vec<BuiltChannel>> {
+    if !src_channels_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    fs::create_dir_all(dist_channels_dir)?;
+    let mut built = Vec::new();
+    let mut manifest = ChannelManifest::default();
+
+    for id in ChannelId::ALL {
+        let mut combined = String::new();
+        let mut found_any = false;
+        for rel in id.source_files() {
+            let path = src_channels_dir.join(rel);
+            if !path.is_file() {
+                continue;
+            }
+            found_any = true;
+            let raw = String::from_utf8(read_bounded_file(&path, MAX_CHANNEL_SOURCE_BYTES)?)?;
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(&raw);
+        }
+        if !found_any {
+            continue;
+        }
+        let bytes = combined.len();
+        if bytes > MAX_CHANNEL_BUNDLE_BYTES {
+            return Err(format!(
+                "Channel '{}' bundle ({bytes} B) exceeds hard limit ({MAX_CHANNEL_BUNDLE_BYTES} B)",
+                id.as_str()
+            )
+            .into());
+        }
+        let hash = fnv1a_64_hex(combined.as_bytes());
+        let wrapped = format!(
+            "/* agy-channel:{} hash:{} */\n{}\n",
+            id.as_str(),
+            hash,
+            combined
+        );
+        let out_file = channel_dist_path(dist_channels_dir, id);
+        atomic_write(&out_file, wrapped.as_bytes())?;
+        let entry = BuiltChannel {
+            id,
+            file: format!("{}.js", id.file_stem()),
+            hash,
+            bytes: wrapped.len(),
+            budget_bytes: id.budget_bytes(),
+        };
+        manifest
+            .channels
+            .insert(id.as_str().to_string(), entry.clone());
+        built.push(entry);
+    }
+
+    if !built.is_empty() {
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+        atomic_write(&channel_manifest_path(dist_channels_dir), &manifest_bytes)?;
+    }
+
+    Ok(built)
+}
+
+/// Reads a compiled channel script and computes its current hash.
+pub fn read_compiled_channel(
+    dist_channels_dir: &Path,
+    id: ChannelId,
+) -> Result<Option<(String, String)>> {
+    let path = channel_dist_path(dist_channels_dir, id);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = read_bounded_file(&path, MAX_CHANNEL_BUNDLE_BYTES + 256)?;
+    let hash = fnv1a_64_hex(&bytes);
+    let source = String::from_utf8(bytes)?;
+    Ok(Some((hash, source)))
+}
+
+/// Computes a lightweight stamp across all files in `dir` for `--watch-themes` / hot-reload.
+pub fn dir_stamp(dir: &Path) -> Vec<(String, SystemTime, u64)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if let Ok(modified) = meta.modified() {
+            out.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                modified,
+                meta.len(),
+            ));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn should_enable_respects_defaults_and_off_toggles() {
+        let empty = Map::new();
+        assert!(ChannelId::Mascot.should_enable(&empty));
+        assert!(ChannelId::Workbench.should_enable(&empty));
+        assert!(!ChannelId::ProjectPartitions.should_enable(&empty));
+        assert!(!ChannelId::VideoWallpaper.should_enable(&empty));
+        assert!(!ChannelId::ContextVial.should_enable(&empty));
+
+        let off_cfg = json!({
+            "mascot": "off",
+            "workbenchEnhancer": false,
+            "smoothCaret": false,
+            "streamFade": false,
+            "projectPartitions": true,
+            "videoWallpaper": true,
+            "contextVial": true
+        });
+        let map = off_cfg.as_object().unwrap();
+        assert!(!ChannelId::Mascot.should_enable(map));
+        assert!(!ChannelId::Workbench.should_enable(map));
+        assert!(!ChannelId::TypingPolish.should_enable(map));
+        assert!(ChannelId::ProjectPartitions.should_enable(map));
+        assert!(ChannelId::VideoWallpaper.should_enable(map));
+        assert!(ChannelId::ContextVial.should_enable(map));
+    }
+
+    #[test]
+    fn build_channels_combines_sources_and_writes_manifest() {
+        let root = std::env::temp_dir().join(format!("agy-ch-build-{}", std::process::id()));
+        let src = root.join("engine_channels");
+        let dist = root.join("dist_channels");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("mascot_hop.js"), "/* hop */").unwrap();
+        fs::write(src.join("mascot_rig.js"), "/* rig */").unwrap();
+
+        let built = build_channels(&src, &dist).unwrap();
+        assert_eq!(built.len(), 1);
+        assert_eq!(built[0].id, ChannelId::Mascot);
+        let (hash, code) = read_compiled_channel(&dist, ChannelId::Mascot)
+            .unwrap()
+            .unwrap();
+        assert!(!hash.is_empty());
+        assert!(code.contains("/* hop */"));
+        assert!(code.contains("/* rig */"));
+        assert!(channel_manifest_path(&dist).is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
