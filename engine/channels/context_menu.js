@@ -106,6 +106,18 @@
       addItem('Capture learnings', '/learn', () => insertIntoComposer('/learn'));
       addItem('Grill-me alignment', '/grill-me', () => insertIntoComposer('/grill-me'));
 
+      if (root.__AGY_TRANSCRIPT_TOOLS__) {
+        const sep2 = document.createElement('div');
+        sep2.className = 'agy-ctx-sep';
+        menu.appendChild(sep2);
+        addItem(sel ? 'Search selection in transcripts' : 'Search all transcripts', 'Ctrl+Alt+F', () => {
+          root.__AGY_TRANSCRIPT_TOOLS__?.openSearch?.(sel.slice(0, 80));
+        });
+        addItem('Export chat to Markdown', 'Alt+Shift+E', () => {
+          root.__AGY_TRANSCRIPT_TOOLS__?.openExport?.();
+        });
+      }
+
       const hint = document.createElement('div');
       hint.className = 'agy-ctx-hint';
       hint.textContent = 'Shift + Right-click for native menu';

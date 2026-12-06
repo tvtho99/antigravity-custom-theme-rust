@@ -1,5 +1,8 @@
+pub mod custom_css;
 pub mod inline_diff;
 pub mod partitions;
+pub mod paste_store;
+pub mod transcripts;
 
 use crate::paths::AppPaths;
 use serde_json::{json, Value};
@@ -7,6 +10,18 @@ use serde_json::{json, Value};
 pub const PARTITIONS_BINDING: &str = "agyPartitionsCall";
 pub const INLINE_DIFF_BINDING: &str = "agyInlineDiffCall";
 pub const MEDIA_BINDING: &str = "agyMediaCall";
+pub const TRANSCRIPT_BINDING: &str = "agyTranscriptCall";
+pub const CUSTOM_CSS_BINDING: &str = "agyCustomCssCall";
+pub const PASTE_BINDING: &str = "agyPasteCall";
+
+pub const ALL_RPC_BINDINGS: [&str; 6] = [
+    PARTITIONS_BINDING,
+    INLINE_DIFF_BINDING,
+    MEDIA_BINDING,
+    TRANSCRIPT_BINDING,
+    CUSTOM_CSS_BINDING,
+    PASTE_BINDING,
+];
 
 /// Dispatches an RPC call received via `Runtime.bindingCalled` on a verified top-level frame.
 /// Returns a `(request_id, response_json)` tuple when the payload carries a string `reqId`.
@@ -25,6 +40,9 @@ pub fn dispatch_rpc(
         PARTITIONS_BINDING => partitions::handle_request(&parsed, paths),
         INLINE_DIFF_BINDING => inline_diff::handle_request(&parsed),
         MEDIA_BINDING => media_resolver(&parsed),
+        TRANSCRIPT_BINDING => transcripts::handle_request(&parsed),
+        CUSTOM_CSS_BINDING => custom_css::handle_request(&parsed, paths),
+        PASTE_BINDING => paste_store::handle_request(&parsed, paths),
         _ => json!({ "ok": false, "error": "unknown_binding" }),
     };
     Some((req_id, response))

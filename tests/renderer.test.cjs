@@ -766,3 +766,529 @@ test('context_vial reads nested fiveHour.pct/weekly.pct and effort_slider avoids
   assert.ok(texts.includes('5h: 40% · 1w: 75%'), `expected nested fiveHour/weekly pct, got: ${texts.join(', ')}`);
   win.__AGY_CHANNELS__.teardown();
 });
+
+test('Powertools config keys validate, apply fontWeight, and reset cleanly in Studio', () => {
+  const ui = renderer();
+  ui.renderThemePanels(ui.panel);
+
+  ui.applyTheme({
+    compactChat: true,
+    userBubbleTint: true,
+    userBubblePreset: 'ocean',
+    userBubbleColor: '#112233',
+    userBubbleStrength: 45,
+    fontWeight: 500,
+    composerWorkingBeam: true,
+    composerWorkingBeamPalette: 'neon',
+    composerWorkingBeamSpeed: 140,
+    composerQuotaHalo: true,
+    composerQuotaHaloWindow: 'weekly',
+    composerQuotaHaloTone: 'monochrome',
+    sidebarRunningBeam: true,
+    sidebarRunningBeamStyle: 'pulse-outside',
+    sidebarProjectLimit: -1,
+    pasteCollapse: true,
+    pasteCollapseThreshold: 3500,
+    customCssEnabled: true,
+  });
+
+  const st = ui.getState();
+  assert.equal(st.compactChat, true);
+  assert.equal(st.fontWeight, 500);
+  assert.equal(st.sidebarProjectLimit, -1);
+  assert.equal(st.composerWorkingBeamPalette, 'neon');
+  assert.equal(st.userBubbleColor, '#112233');
+
+  assert.throws(() => ui.applyTheme({ userBubbleColor: 'not-a-hex' }), /userBubbleColor/);
+  assert.throws(() => ui.applyTheme({ fontWeight: 450 }), /fontWeight/);
+  assert.throws(() => ui.applyTheme({ composerWorkingBeamSpeed: 500 }), /composerWorkingBeamSpeed/);
+  assert.throws(() => ui.applyTheme({ sidebarProjectLimit: 99 }), /sidebarProjectLimit/);
+
+  ui.panel.querySelector('#agy-reset-btn').fire('click');
+  const after = ui.getState();
+  assert.equal(after.compactChat, false);
+  assert.equal(after.fontWeight, 0);
+  assert.equal(after.composerWorkingBeam, false);
+  assert.equal(after.taskbarBadge, true);
+  assert.equal(after.transcriptSearch, true);
+  assert.equal(after.markdownExport, true);
+});
+
+test('all 4 new Powertools channels register cleanly and parse valid JS without syntax errors', () => {
+  const files = ['border_beam.js', 'workspace_ergo.js', 'input_helpers.js', 'transcript_tools.js'];
+  for (const fname of files) {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', fname), 'utf8');
+    assert.ok(!src.includes(':has('), `${fname} must not contain :has(`);
+    assert.ok(!src.includes('backdrop-filter'), `${fname} must not contain backdrop-filter`);
+    assert.ok(!src.includes('.innerHTML'), `${fname} must not use innerHTML`);
+    // Syntax check via vm.Script compilation
+    new vm.Script(src, { filename: fname });
+  }
+});
+
+test('border_beam attaches overlay to .surface-composer rather than outer agent-input-box wrapper', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'border_beam.js'), 'utf8');
+  const makeNode = (tag, { rect, computed = {}, parent = null, inDialog = false } = {}) => {
+    const attrs = new Map();
+    const children = [];
+    const styleProps = new Map();
+    const style = {
+      setProperty(k, v) { styleProps.set(k, v); },
+      getPropertyValue(k) { return styleProps.get(k) || ''; },
+    };
+    const node = {
+      tagName: tag.toUpperCase(),
+      isConnected: true,
+      parentElement: parent,
+      children,
+      style,
+      className: '',
+      textContent: '',
+      _attrs: attrs,
+      _computed: { position: 'relative', borderRadius: '0px', borderTopWidth: '0px', borderLeftWidth: '0px', ...computed },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(child) { child.parentElement = node; children.push(child); return child; },
+      remove() {
+        if (node.parentElement) {
+          const idx = node.parentElement.children.indexOf(node);
+          if (idx >= 0) node.parentElement.children.splice(idx, 1);
+          node.parentElement = null;
+        }
+      },
+      closest(sel) {
+        if (inDialog && sel.includes('[role="dialog"]')) return node;
+        return null;
+      },
+      getBoundingClientRect() { return rect || { x: 0, y: 0, width: 0, height: 0 }; },
+    };
+    return node;
+  };
+
+  const agentBox = makeNode('div', { rect: { x: 594, y: 895, width: 768, height: 100.3 } });
+  const composer = makeNode('div', {
+    parent: agentBox,
+    rect: { x: 594, y: 911, width: 768, height: 84.3 },
+    computed: { position: 'relative', borderRadius: '16px', borderTopWidth: '0px', borderLeftWidth: '0px' },
+  });
+  const card = makeNode('div', {
+    parent: composer,
+    rect: { x: 595.5, y: 912.5, width: 765, height: 81.3 },
+    computed: { position: 'relative', borderRadius: '14.5px', borderTopWidth: '1px', borderLeftWidth: '1px' },
+  });
+  const dialogComposer = makeNode('div', {
+    inDialog: true,
+    rect: { x: 100, y: 100, width: 400, height: 80 },
+    computed: { position: 'relative', borderRadius: '16px' },
+  });
+
+  const head = makeNode('head');
+  const docEl = makeNode('html');
+  let registeredFactory = null;
+  const selectors = {
+    '.surface-composer': [dialogComposer, composer],
+    '.surface-composer-card': [card],
+    '[data-testid="agent-input-box"]': [agentBox],
+  };
+  const doc = {
+    hidden: false,
+    head,
+    documentElement: docEl,
+    hasFocus: () => true,
+    getElementById: () => null,
+    createElement: (tag) => makeNode(tag),
+    createElementNS: (_ns, tag) => makeNode(tag),
+    querySelector: () => null,
+    querySelectorAll: (sel) => selectors[sel] || [],
+    addEventListener() {},
+  };
+  const win = {
+    __AGY_CHANNELS__: { register(id, factory) { if (id === 'borderBeam') registeredFactory = factory; } },
+    addEventListener() {},
+  };
+  vm.runInNewContext(src, {
+    window: win,
+    document: doc,
+    getComputedStyle: (el) => el._computed,
+    localStorage: { getItem: () => null },
+    AbortController,
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+
+  assert.equal(typeof registeredFactory, 'function');
+  const ctrl = registeredFactory();
+  ctrl.applyConfig({ composerWorkingBeam: true, composerWorkingBeamPalette: 'gemini', composerWorkingBeamSpeed: 100 });
+
+  assert.equal(agentBox.children.length, 0, 'overlay must not attach to outer agent-input-box wrapper');
+  assert.equal(composer.children.length, 1, 'overlay must attach to .surface-composer');
+  const overlay = composer.children[0];
+  assert.equal(overlay.className, 'agy-beam-overlay');
+  assert.equal(overlay.style.top, '-4px');
+  assert.equal(overlay.style.left, '-4px');
+  assert.equal(overlay.style.width, '776.00px');
+  assert.equal(overlay.style.height, '92.30px');
+  const svg = overlay.children[0];
+  assert.equal(svg.getAttribute('viewBox'), '0 0 776.0 92.3');
+
+  // Fallback to .surface-composer-card when .surface-composer is unavailable, compensating its 1px border
+  selectors['.surface-composer'] = [];
+  ctrl.applyConfig({ composerWorkingBeam: true, composerWorkingBeamPalette: 'gemini', composerWorkingBeamSpeed: 100 });
+  assert.equal(composer.children.length, 0);
+  assert.equal(card.children.length, 1);
+  assert.equal(card.children[0].style.top, '-5px');
+  assert.equal(card.children[0].style.left, '-5px');
+  ctrl.dispose();
+});
+
+test('input_helpers parses SSH commands with flexible flags/port order and converts local paths', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'input_helpers.js'), 'utf8');
+  let registeredFactory = null;
+  const win = {
+    __AGY_CHANNELS__: { register(id, factory) { if (id === 'inputHelpers') registeredFactory = factory; } },
+  };
+  const doc = {
+    addEventListener() {},
+    getElementById: () => null,
+    querySelectorAll: () => [],
+  };
+  vm.runInNewContext(src, { window: win, document: doc, AbortController });
+  const ctrl = registeredFactory();
+  const { parseSshDestination, localPathToFileUri } = win.__AGY_INPUT_HELPERS__;
+
+  assert.equal(parseSshDestination('ssh -p 2222 user@example.com'), 'user@example.com:2222');
+  assert.equal(parseSshDestination('ssh user@example.com -p 2222'), 'user@example.com:2222');
+  assert.equal(parseSshDestination('ssh -i ~/.ssh/id_ed25519 -A -l deploy 10.0.0.5 -p 2200'), 'deploy@10.0.0.5:2200');
+  assert.equal(parseSshDestination('ssh -p 2222 user@example.com:2222'), '');
+  assert.equal(parseSshDestination('ssh -p 99999 user@example.com'), '');
+  assert.equal(parseSshDestination('echo hello'), null);
+  assert.equal(localPathToFileUri('D:\\work\\my file.log'), 'file:///d%3A/work/my%20file.log');
+  assert.equal(localPathToFileUri('/tmp/a b.txt'), 'file:///tmp/a%20b.txt');
+
+  ctrl.dispose();
+  assert.equal(win.__AGY_INPUT_HELPERS__, undefined);
+});
+
+test('workspace_ergo clamps project items without thrashing, expands Show All, and preserves external title badges', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'workspace_ergo.js'), 'utf8');
+  let registeredFactory = null;
+  let showMoreClicks = 0;
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add(c) { set.add(c); },
+      remove(c) { set.delete(c); },
+      contains(c) { return set.has(c); },
+      toggle(c, force) { if (force) set.add(c); else set.delete(c); return force; },
+    };
+  };
+  const items = [0, 1, 2].map(() => ({ classList: makeClassList() }));
+  const showMoreBtn = {
+    textContent: 'Show more',
+    hasAttribute: () => false,
+    click() { showMoreClicks += 1; },
+  };
+  const group = {
+    querySelectorAll(sel) {
+      if (sel === 'button') return [showMoreBtn];
+      return items;
+    },
+  };
+  const header = { parentElement: group };
+  const attrs = new Map();
+  const docEl = {
+    style: { setProperty() {}, removeProperty() {} },
+    setAttribute(k, v) { attrs.set(k, v); },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild() {},
+  };
+  const doc = {
+    title: '(3) External App',
+    hidden: false,
+    hasFocus: () => true,
+    head: { appendChild() {} },
+    documentElement: docEl,
+    getElementById: () => null,
+    createElement: () => ({ setAttribute() {}, style: {}, remove() {} }),
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      if (sel === '.agy-sb-clamped-item') return items.filter((it) => it.classList.contains('agy-sb-clamped-item'));
+      if (sel.includes('project-header')) return [header];
+      return [];
+    },
+    addEventListener() {},
+  };
+  const win = {
+    __AGY_CHANNELS__: { register(id, factory) { if (id === 'workspaceErgo') registeredFactory = factory; } },
+    addEventListener() {},
+  };
+  vm.runInNewContext(src, {
+    window: win,
+    document: doc,
+    AbortController,
+    setInterval: () => 1,
+    clearInterval() {},
+  });
+  const ctrl = registeredFactory();
+  // With taskbarBadge false, pre-existing "(3) " title prefix must NOT be stripped.
+  ctrl.applyConfig({ taskbarBadge: false, keepTurnOutline: true, sidebarProjectLimit: 1 });
+  assert.equal(doc.title, '(3) External App');
+  assert.equal(items[0].classList.contains('agy-sb-clamped-item'), false);
+  assert.equal(items[1].classList.contains('agy-sb-clamped-item'), true);
+  assert.equal(items[2].classList.contains('agy-sb-clamped-item'), true);
+
+  // Switching to Show All (-1) unclamps and expands native Show more button once.
+  ctrl.applyConfig({ sidebarProjectLimit: -1 });
+  assert.equal(items[1].classList.contains('agy-sb-clamped-item'), false);
+  assert.equal(showMoreClicks, 1);
+  ctrl.applyConfig({ sidebarProjectLimit: -1 });
+  assert.equal(showMoreClicks, 1);
+  ctrl.dispose();
+});
+
+test('transcript_tools uses Ctrl+Alt+F (not Ctrl+Shift+F) and stops Escape propagation when closing modal', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'transcript_tools.js'), 'utf8');
+  let registeredFactory = null;
+  let keyListener = null;
+  const bodyChildren = [];
+  const makeNode = (tag) => {
+    const node = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      textContent: '',
+      value: '',
+      setAttribute() {},
+      appendChild(ch) { ch.parentElement = node; node.children.push(ch); return ch; },
+      addEventListener() {},
+      focus() {},
+      remove() {
+        const idx = bodyChildren.indexOf(node);
+        if (idx >= 0) bodyChildren.splice(idx, 1);
+      },
+    };
+    return node;
+  };
+  const doc = {
+    head: makeNode('head'),
+    body: { appendChild(ch) { bodyChildren.push(ch); return ch; } },
+    documentElement: makeNode('html'),
+    getElementById: () => null,
+    createElement: makeNode,
+    createTextNode: (t) => ({ textContent: t }),
+    addEventListener(ev, fn) { if (ev === 'keydown') keyListener = fn; },
+  };
+  const win = {
+    __AGY_CHANNELS__: { register(id, factory) { if (id === 'transcriptTools') registeredFactory = factory; } },
+    getSelection: () => '',
+  };
+  vm.runInNewContext(src, {
+    window: win,
+    document: doc,
+    location: { pathname: '', search: '', hash: '' },
+    AbortController,
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+  const ctrl = registeredFactory();
+  assert.equal(typeof keyListener, 'function');
+
+  // Ctrl+Shift+F must NOT hijack IDE global Find in Files
+  let prevented = false;
+  keyListener({ ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: 'F', target: {}, preventDefault() { prevented = true; }, stopPropagation() {} });
+  assert.equal(prevented, false);
+  assert.equal(bodyChildren.length, 0);
+
+  // Ctrl+Alt+F opens Transcript Search modal
+  let stopped = false;
+  keyListener({ ctrlKey: true, shiftKey: false, altKey: true, metaKey: false, key: 'f', target: {}, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(bodyChildren.length, 1);
+
+  // Escape closes modal and stops propagation
+  let escPrevented = false;
+  let escStopped = false;
+  keyListener({ key: 'Escape', preventDefault() { escPrevented = true; }, stopPropagation() { escStopped = true; } });
+  assert.equal(escPrevented, true);
+  assert.equal(escStopped, true);
+  assert.equal(bodyChildren.length, 0);
+  ctrl.dispose();
+});
+
+test('Review panel open/scroll performance rules isolate side-panel layout/paint and avoid universal class*= scans', () => {
+  const ui = renderer({ wpEnabled: false });
+  ui.applyTheme({}, { initial: true, skipSave: true });
+  const cssNoWp = ui.style.textContent;
+
+  // Even when wallpaper is off, Review split-pane width transition is disabled and containment is active
+  assert.match(cssNoWp, /\[data-testid="aux-pane-split"\] > \[data-split-fill-edge\][\s\S]*?transition:\s*none\s*!important/);
+  assert.match(cssNoWp, /@keyframes agySidePanelEnter/);
+  assert.match(cssNoWp, /contain:\s*layout paint style/);
+  assert.match(cssNoWp, /will-change:\s*scroll-position/);
+  assert.match(cssNoWp, /\[data-side-panel-body="true"\] \.transition-all\s*\{\s*transition-property:\s*color, background-color, border-color, opacity\s*!important/);
+
+  ui.applyTheme({ wpEnabled: true }, { skipSave: true });
+  const cssWp = ui.style.textContent;
+  assert.doesNotMatch(cssWp, /\[class\*="agy-inset-shell"\]/);
+  assert.doesNotMatch(cssWp, /\[class\*="--shell-canvas"\]/);
+  assert.doesNotMatch(cssWp, /\[class\*="@container\/titlebar"\]/);
+  assert.doesNotMatch(source, /transition:\s*all\b/);
+});
+
+test('getState caches normalized config in memory and invalidates cleanly on applyTheme', () => {
+  let reads = 0;
+  const origGetItem = Map.prototype.get;
+  const values = new Map([['agy_dimming_v3', '62']]);
+  const localStorage = {
+    getItem(k) { reads += 1; return origGetItem.call(values, k) ?? null; },
+    setItem(k, v) { values.set(k, String(v)); },
+    removeItem(k) { values.delete(k); },
+  };
+  const prepared = source
+    .replace('/*__THEMES_PLACEHOLDER__*/{}', JSON.stringify({ 'Theme A': {} }))
+    .replace(
+      '  window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;',
+      '  return { applyTheme, getState };'
+    );
+  const api = vm.runInNewContext(prepared, {
+    agyInitialConfig: {},
+    window: { electronNative: {}, __AGY_SCROLL_AC__: new AbortController() },
+    localStorage,
+    document: {
+      getElementById: (id) => id === 'antigravity-custom-theme-active' ? { remove() {} } : null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ style: {}, setAttribute() {}, remove() {} }),
+      head: { appendChild() {} },
+    },
+    URL,
+    Blob,
+    AbortController,
+    setTimeout: () => 0,
+    clearTimeout() {},
+  });
+
+  reads = 0;
+  assert.equal(api.getState().dimming, 62);
+  const firstReads = reads;
+  assert.equal(api.getState().dimming, 62);
+  assert.equal(api.getState().dimming, 62);
+  assert.equal(reads, firstReads, 'repeated getState() calls must hit O(1) memory cache without touching localStorage');
+
+  api.applyTheme({ dimming: 48 }, { skipSave: true });
+  assert.equal(api.getState().dimming, 48);
+});
+
+test('border_beam updates SVG viewBox and path in-place on resize without recreating SVG DOM nodes', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'border_beam.js'), 'utf8');
+  let roCallback = null;
+  class MockResizeObserver {
+    constructor(cb) { roCallback = cb; }
+    observe() {}
+    disconnect() {}
+  }
+  const makeNode = (tag, rect) => {
+    const attrs = new Map();
+    const children = [];
+    const node = {
+      tagName: tag.toUpperCase(),
+      isConnected: true,
+      children,
+      style: { setProperty() {}, getPropertyValue: () => '' },
+      textContent: '',
+      _computed: { position: 'relative', borderRadius: '16px', borderTopWidth: '0px', borderLeftWidth: '0px' },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(ch) { children.push(ch); return ch; },
+      remove() {},
+      closest: () => null,
+      getBoundingClientRect: () => node._rect,
+      _rect: rect || { x: 0, y: 0, width: 0, height: 0 },
+    };
+    return node;
+  };
+  const composer = makeNode('div', { x: 100, y: 800, width: 700, height: 80 });
+  let registeredFactory = null;
+  vm.runInNewContext(src, {
+    window: { __AGY_CHANNELS__: { register(id, f) { if (id === 'borderBeam') registeredFactory = f; } }, addEventListener() {} },
+    document: {
+      hidden: false,
+      head: makeNode('head'),
+      documentElement: makeNode('html'),
+      hasFocus: () => true,
+      getElementById: () => null,
+      createElement: (t) => makeNode(t),
+      createElementNS: (_ns, t) => makeNode(t),
+      querySelector: () => null,
+      querySelectorAll: (sel) => sel === '.surface-composer' ? [composer] : [],
+      addEventListener() {},
+    },
+    ResizeObserver: MockResizeObserver,
+    getComputedStyle: (el) => el._computed,
+    localStorage: { getItem: () => null },
+    AbortController,
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+
+  const ctrl = registeredFactory();
+  ctrl.applyConfig({ composerWorkingBeam: true, composerWorkingBeamPalette: 'gemini', composerWorkingBeamSpeed: 100 });
+  const overlay = composer.children[0];
+  const initialSvg = overlay.children[0];
+  assert.equal(initialSvg.getAttribute('viewBox'), '0 0 708.0 88.0');
+
+  composer._rect = { x: 100, y: 800, width: 520, height: 80 };
+  roCallback();
+  assert.equal(overlay.children[0], initialSvg, 'SVG node must be updated in-place on resize without recreation');
+  assert.equal(initialSvg.getAttribute('viewBox'), '0 0 528.0 88.0');
+  ctrl.dispose();
+});
+
+test('workbench and effort_slider ignore virtualized diff row mutations inside [data-side-panel-body="true"]', () => {
+  const wbSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'workbench.js'), 'utf8');
+  const effSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'effort_slider.js'), 'utf8');
+
+  for (const [name, chSrc] of [['workbench', wbSrc], ['effortSlider', effSrc]]) {
+    let observerCb = null;
+    let scheduledTimers = 0;
+    let factory = null;
+    class MockMO {
+      constructor(cb) { observerCb = cb; }
+      observe() {}
+      disconnect() {}
+    }
+    vm.runInNewContext(chSrc, {
+      window: { __AGY_CHANNELS__: { register(id, f) { if (id === name) factory = f; } } },
+      document: {
+        head: { appendChild() {} },
+        body: {},
+        documentElement: { appendChild() {} },
+        getElementById: () => null,
+        createElement: () => ({ setAttribute() {}, style: {}, remove() {} }),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+      },
+      MutationObserver: MockMO,
+      AbortController,
+      setTimeout: () => { scheduledTimers += 1; return 1; },
+      clearTimeout() {},
+    });
+    const ctrl = factory();
+    scheduledTimers = 0; // reset initial mount scan
+    const reviewTarget = {
+      nodeType: 1,
+      closest: (sel) => sel.includes('[data-side-panel-body="true"]') ? reviewTarget : null,
+    };
+    observerCb([{ type: 'childList', target: reviewTarget, addedNodes: [{ nodeType: 1, tagName: 'DIV', querySelector: () => null }] }]);
+    assert.equal(scheduledTimers, 0, `${name} must not schedule DOM scans during Review panel scroll mutations`);
+    ctrl.dispose();
+  }
+});

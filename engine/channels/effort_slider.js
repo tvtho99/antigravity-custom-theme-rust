@@ -128,6 +128,26 @@
       }, 90);
     }
 
+    const IGNORED_EFF_SEL = '[data-side-panel-body="true"], [data-testid="conversation-view"], [data-agy-owned="1"], .monaco-editor, .xterm';
+
+    function onMutations(mutations) {
+      if (disposed || scanTimer) return;
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        if (!m.addedNodes || m.addedNodes.length === 0) continue;
+        const t = m.target;
+        if (t && t.nodeType === 1 && typeof t.closest === 'function' && t.closest(IGNORED_EFF_SEL)) {
+          continue;
+        }
+        for (let j = 0; j < m.addedNodes.length; j++) {
+          if (m.addedNodes[j] && m.addedNodes[j].nodeType === 1) {
+            scheduleScan();
+            return;
+          }
+        }
+      }
+    }
+
     function applyConfig(next) {
       if (disposed || !next || typeof next !== 'object') return;
       if (next.effortSlider === false) {
@@ -150,7 +170,7 @@
     }
 
     ensureStyle();
-    mo = new MutationObserver(scheduleScan);
+    mo = new MutationObserver(onMutations);
     mo.observe(document.body, { childList: true, subtree: true });
     scheduleScan();
 

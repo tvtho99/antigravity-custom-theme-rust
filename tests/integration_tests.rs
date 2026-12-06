@@ -618,3 +618,102 @@ fn test_all_on_demand_channels_compile_within_budget_and_have_no_has_selectors()
 
     let _ = fs::remove_dir_all(&out_channels);
 }
+
+#[test]
+fn test_powertools_rpc_dispatch_and_config_validation() {
+    use agy_theme::config::parse_config_patch;
+    use agy_theme::paths::AppPaths;
+    use agy_theme::rpc::{dispatch_rpc, CUSTOM_CSS_BINDING, PASTE_BINDING};
+
+    // Valid Powertools config patch succeeds
+    let valid_patch = parse_config_patch(
+        &json!({
+            "customCssEnabled": true,
+            "fontWeight": 500,
+            "compactChat": true,
+            "userBubbleTint": true,
+            "userBubblePreset": "ocean",
+            "userBubbleColor": "#2F75C3",
+            "userBubbleStrength": 35,
+            "composerWorkingBeam": true,
+            "composerWorkingBeamPalette": "aurora",
+            "composerWorkingBeamSpeed": 125,
+            "composerQuotaHalo": true,
+            "composerQuotaHaloWindow": "5h",
+            "composerQuotaHaloTone": "semantic",
+            "sidebarRunningBeam": true,
+            "sidebarRunningBeamStyle": "pulse-inner",
+            "taskbarBadge": true,
+            "keepTurnOutline": true,
+            "pinOverview": true,
+            "sidebarProjectLimit": -1,
+            "sshCommandPaste": true,
+            "pasteCollapse": true,
+            "pasteCollapseThreshold": 4000,
+            "largeFileDrop": true,
+            "transcriptSearch": true,
+            "markdownExport": true
+        })
+        .to_string(),
+    )
+    .expect("valid powertools patch should pass");
+    assert_eq!(valid_patch["fontWeight"], json!(500));
+    assert_eq!(valid_patch["sidebarProjectLimit"], json!(-1));
+
+    // Invalid hex color / out-of-range speed / invalid weight are rejected
+    assert!(parse_config_patch(r#"{"userBubbleColor":"red"}"#).is_err());
+    assert!(parse_config_patch(r#"{"composerWorkingBeamSpeed":999}"#).is_err());
+    assert!(parse_config_patch(r#"{"fontWeight":450}"#).is_err());
+    assert!(parse_config_patch(r#"{"sidebarProjectLimit":99}"#).is_err());
+
+    // RPC dispatch round-trips custom CSS and paste store
+    let dir = std::env::temp_dir().join(format!("agy-pt-rpc-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let paths = AppPaths::discover(Some(&dir));
+
+    let (rid1, res1) = dispatch_rpc(
+        CUSTOM_CSS_BINDING,
+        r#"{"reqId":"c1","action":"save","css":".x{color:red}"}"#,
+        &paths,
+        &mut |_| json!({"ok":false}),
+    )
+    .unwrap();
+    assert_eq!(rid1, "c1");
+    assert_eq!(res1["ok"], json!(true));
+
+    let (rid2, res2) = dispatch_rpc(
+        PASTE_BINDING,
+        r#"{"reqId":"p1","action":"save","text":"large pure rust paste"}"#,
+        &paths,
+        &mut |_| json!({"ok":false}),
+    )
+    .unwrap();
+    assert_eq!(rid2, "p1");
+    assert_eq!(res2["ok"], json!(true));
+    assert!(PathBuf::from(res2["path"].as_str().unwrap()).is_file());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cli_proxy_detect_and_channels_commands() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_agy-theme"))
+        .args(["proxy-detect", "--json"])
+        .output()
+        .expect("run proxy-detect");
+    assert!(out.status.success());
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("valid JSON array");
+    assert!(parsed.is_array());
+
+    let ch = std::process::Command::new(env!("CARGO_BIN_EXE_agy-theme"))
+        .arg("channels")
+        .output()
+        .expect("run channels");
+    assert!(ch.status.success());
+    let text = String::from_utf8_lossy(&ch.stdout);
+    assert!(text.contains("borderBeam"));
+    assert!(text.contains("workspaceErgo"));
+    assert!(text.contains("inputHelpers"));
+    assert!(text.contains("transcriptTools"));
+}

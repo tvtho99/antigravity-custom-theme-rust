@@ -24,10 +24,14 @@ pub enum ChannelId {
     EffortSlider,
     VideoWallpaper,
     ContextVial,
+    BorderBeam,
+    WorkspaceErgo,
+    InputHelpers,
+    TranscriptTools,
 }
 
 impl ChannelId {
-    pub const ALL: [ChannelId; 10] = [
+    pub const ALL: [ChannelId; 14] = [
         ChannelId::Mascot,
         ChannelId::Workbench,
         ChannelId::ContextMenu,
@@ -38,6 +42,10 @@ impl ChannelId {
         ChannelId::EffortSlider,
         ChannelId::VideoWallpaper,
         ChannelId::ContextVial,
+        ChannelId::BorderBeam,
+        ChannelId::WorkspaceErgo,
+        ChannelId::InputHelpers,
+        ChannelId::TranscriptTools,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -52,6 +60,10 @@ impl ChannelId {
             ChannelId::EffortSlider => "effortSlider",
             ChannelId::VideoWallpaper => "videoWallpaper",
             ChannelId::ContextVial => "contextVial",
+            ChannelId::BorderBeam => "borderBeam",
+            ChannelId::WorkspaceErgo => "workspaceErgo",
+            ChannelId::InputHelpers => "inputHelpers",
+            ChannelId::TranscriptTools => "transcriptTools",
         }
     }
 
@@ -67,6 +79,10 @@ impl ChannelId {
             ChannelId::EffortSlider => "effort_slider",
             ChannelId::VideoWallpaper => "video_wallpaper",
             ChannelId::ContextVial => "context_vial",
+            ChannelId::BorderBeam => "border_beam",
+            ChannelId::WorkspaceErgo => "workspace_ergo",
+            ChannelId::InputHelpers => "input_helpers",
+            ChannelId::TranscriptTools => "transcript_tools",
         }
     }
 
@@ -82,6 +98,10 @@ impl ChannelId {
             ChannelId::EffortSlider => "Reasoning Effort Slider",
             ChannelId::VideoWallpaper => "Live Video Wallpaper (MP4/WebM)",
             ChannelId::ContextVial => "512K Context Vial & Forecast",
+            ChannelId::BorderBeam => "Composer Border Beam, Quota Halo & Sidebar Beam",
+            ChannelId::WorkspaceErgo => "Compact Layout, Bubble Tint, Unread Badge & Outline",
+            ChannelId::InputHelpers => "SSH Paste, Long-Paste Attach & >20MB File Drop",
+            ChannelId::TranscriptTools => "Full-Text Transcript Search & Markdown Export",
         }
     }
 
@@ -97,6 +117,10 @@ impl ChannelId {
             ChannelId::EffortSlider => &["effort_slider.js"],
             ChannelId::VideoWallpaper => &["video_wallpaper.js"],
             ChannelId::ContextVial => &["context_vial.js"],
+            ChannelId::BorderBeam => &["border_beam.js"],
+            ChannelId::WorkspaceErgo => &["workspace_ergo.js"],
+            ChannelId::InputHelpers => &["input_helpers.js"],
+            ChannelId::TranscriptTools => &["transcript_tools.js"],
         }
     }
 
@@ -112,6 +136,10 @@ impl ChannelId {
             ChannelId::EffortSlider => 48 * 1024,
             ChannelId::VideoWallpaper => 32 * 1024,
             ChannelId::ContextVial => 48 * 1024,
+            ChannelId::BorderBeam => 36 * 1024,
+            ChannelId::WorkspaceErgo => 36 * 1024,
+            ChannelId::InputHelpers => 28 * 1024,
+            ChannelId::TranscriptTools => 48 * 1024,
         }
     }
 
@@ -123,10 +151,14 @@ impl ChannelId {
             | ChannelId::TypingPolish
             | ChannelId::InlineDiff
             | ChannelId::PeriodicPicker
-            | ChannelId::EffortSlider => true,
-            ChannelId::ProjectPartitions | ChannelId::VideoWallpaper | ChannelId::ContextVial => {
-                false
-            }
+            | ChannelId::EffortSlider
+            | ChannelId::WorkspaceErgo
+            | ChannelId::InputHelpers
+            | ChannelId::TranscriptTools => true,
+            ChannelId::ProjectPartitions
+            | ChannelId::VideoWallpaper
+            | ChannelId::ContextVial
+            | ChannelId::BorderBeam => false,
         }
     }
 
@@ -180,6 +212,74 @@ impl ChannelId {
                 .get("contextVial")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            ChannelId::BorderBeam => {
+                let working = config
+                    .get("composerWorkingBeam")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let halo = config
+                    .get("composerQuotaHalo")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let sidebar = config
+                    .get("sidebarRunningBeam")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                working || halo || sidebar
+            }
+            ChannelId::WorkspaceErgo => {
+                let badge = config
+                    .get("taskbarBadge")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let outline = config
+                    .get("keepTurnOutline")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let compact = config
+                    .get("compactChat")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let tint = config
+                    .get("userBubbleTint")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let pin = config
+                    .get("pinOverview")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let limit = config
+                    .get("sidebarProjectLimit")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                badge || outline || compact || tint || pin || limit != 0
+            }
+            ChannelId::InputHelpers => {
+                let ssh = config
+                    .get("sshCommandPaste")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let drop_big = config
+                    .get("largeFileDrop")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let collapse = config
+                    .get("pasteCollapse")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                ssh || drop_big || collapse
+            }
+            ChannelId::TranscriptTools => {
+                let search = config
+                    .get("transcriptSearch")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let export = config
+                    .get("markdownExport")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                search || export
+            }
         }
     }
 }

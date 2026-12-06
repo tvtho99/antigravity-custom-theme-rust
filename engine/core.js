@@ -49,6 +49,31 @@
   const STORAGE_VIDEO_WP_PATH = 'agy_video_wp_path_v1';
   const STORAGE_CONV_OVERLAY = 'agy_conv_overlay_v1';
   const STORAGE_CONTEXT_VIAL = 'agy_context_vial_v1';
+  const STORAGE_CUSTOM_CSS_ENABLED = 'agy_custom_css_enabled_v1';
+  const STORAGE_FONT_WEIGHT = 'agy_font_weight_v1';
+  const STORAGE_COMPACT_CHAT = 'agy_compact_chat_v1';
+  const STORAGE_USER_BUBBLE_TINT = 'agy_user_bubble_tint_v1';
+  const STORAGE_USER_BUBBLE_PRESET = 'agy_user_bubble_preset_v1';
+  const STORAGE_USER_BUBBLE_COLOR = 'agy_user_bubble_color_v1';
+  const STORAGE_USER_BUBBLE_STRENGTH = 'agy_user_bubble_strength_v1';
+  const STORAGE_WORKING_BEAM = 'agy_working_beam_v1';
+  const STORAGE_WORKING_BEAM_PALETTE = 'agy_working_beam_palette_v1';
+  const STORAGE_WORKING_BEAM_SPEED = 'agy_working_beam_speed_v1';
+  const STORAGE_QUOTA_HALO = 'agy_quota_halo_v1';
+  const STORAGE_QUOTA_HALO_WINDOW = 'agy_quota_halo_window_v1';
+  const STORAGE_QUOTA_HALO_TONE = 'agy_quota_halo_tone_v1';
+  const STORAGE_SIDEBAR_BEAM = 'agy_sidebar_beam_v1';
+  const STORAGE_SIDEBAR_BEAM_STYLE = 'agy_sidebar_beam_style_v1';
+  const STORAGE_TASKBAR_BADGE = 'agy_taskbar_badge_v1';
+  const STORAGE_KEEP_OUTLINE = 'agy_keep_outline_v1';
+  const STORAGE_PIN_OVERVIEW = 'agy_pin_overview_v1';
+  const STORAGE_SIDEBAR_PROJ_LIMIT = 'agy_sidebar_proj_limit_v1';
+  const STORAGE_SSH_PASTE = 'agy_ssh_paste_v1';
+  const STORAGE_PASTE_COLLAPSE = 'agy_paste_collapse_v1';
+  const STORAGE_PASTE_THRESHOLD = 'agy_paste_threshold_v1';
+  const STORAGE_LARGE_FILE_DROP = 'agy_large_file_drop_v1';
+  const STORAGE_TRANSCRIPT_SEARCH = 'agy_transcript_search_v1';
+  const STORAGE_MARKDOWN_EXPORT = 'agy_markdown_export_v1';
 
   const HABITAT_MODES_ALL = ['auto', 'lamp', 'lantern', 'candle', 'campfire', 'crystal', 'starjar', 'cactus', 'hourglass', 'coffee', 'books', 'vinyl'];
   const CHAT_FONT_PRESETS = {
@@ -196,7 +221,32 @@
     videoWallpaper: [STORAGE_VIDEO_WP, false],
     videoWallpaperPath: [STORAGE_VIDEO_WP_PATH, ''],
     convOverlay: [STORAGE_CONV_OVERLAY, 0, 0, 100],
-    contextVial: [STORAGE_CONTEXT_VIAL, false]
+    contextVial: [STORAGE_CONTEXT_VIAL, false],
+    customCssEnabled: [STORAGE_CUSTOM_CSS_ENABLED, false],
+    fontWeight: [STORAGE_FONT_WEIGHT, 0],
+    compactChat: [STORAGE_COMPACT_CHAT, false],
+    userBubbleTint: [STORAGE_USER_BUBBLE_TINT, false],
+    userBubblePreset: [STORAGE_USER_BUBBLE_PRESET, 'accent'],
+    userBubbleColor: [STORAGE_USER_BUBBLE_COLOR, '#2F75C3'],
+    userBubbleStrength: [STORAGE_USER_BUBBLE_STRENGTH, 20, 10, 100],
+    composerWorkingBeam: [STORAGE_WORKING_BEAM, false],
+    composerWorkingBeamPalette: [STORAGE_WORKING_BEAM_PALETTE, 'gemini'],
+    composerWorkingBeamSpeed: [STORAGE_WORKING_BEAM_SPEED, 100, 25, 200],
+    composerQuotaHalo: [STORAGE_QUOTA_HALO, false],
+    composerQuotaHaloWindow: [STORAGE_QUOTA_HALO_WINDOW, 'auto'],
+    composerQuotaHaloTone: [STORAGE_QUOTA_HALO_TONE, 'semantic'],
+    sidebarRunningBeam: [STORAGE_SIDEBAR_BEAM, false],
+    sidebarRunningBeamStyle: [STORAGE_SIDEBAR_BEAM_STYLE, 'sweep'],
+    taskbarBadge: [STORAGE_TASKBAR_BADGE, true],
+    keepTurnOutline: [STORAGE_KEEP_OUTLINE, true],
+    pinOverview: [STORAGE_PIN_OVERVIEW, false],
+    sidebarProjectLimit: [STORAGE_SIDEBAR_PROJ_LIMIT, 0],
+    sshCommandPaste: [STORAGE_SSH_PASTE, true],
+    pasteCollapse: [STORAGE_PASTE_COLLAPSE, false],
+    pasteCollapseThreshold: [STORAGE_PASTE_THRESHOLD, 2000, 200, 100000],
+    largeFileDrop: [STORAGE_LARGE_FILE_DROP, true],
+    transcriptSearch: [STORAGE_TRANSCRIPT_SEARCH, true],
+    markdownExport: [STORAGE_MARKDOWN_EXPORT, true]
   };
   const legacyImages = {};
   for (const key of IMAGE_FIELDS) {
@@ -272,6 +322,12 @@
     if (key === 'codeFont') return ['default', 'jetbrains', 'cascadia', 'sfmono', 'custom'].includes(value) ? value : undefined;
     if (key === 'chatFontCustom' || key === 'codeFontCustom') return isSafeFontCustomValue(value) ? value : undefined;
     if (key === 'cornerStyle') return ['sharp', 'balanced', 'soft'].includes(value) ? value : undefined;
+    if (key === 'userBubblePreset') return ['accent', 'slate', 'ocean', 'sage', 'sand', 'plum', 'custom'].includes(value) ? value : undefined;
+    if (key === 'userBubbleColor') return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value.trim()) ? value.trim().toUpperCase() : undefined;
+    if (key === 'composerWorkingBeamPalette') return ['gemini', 'aurora', 'colorful', 'neon', 'accent', 'quota'].includes(value) ? value : undefined;
+    if (key === 'composerQuotaHaloWindow') return ['auto', '5h', 'weekly'].includes(value) ? value : undefined;
+    if (key === 'composerQuotaHaloTone') return ['semantic', 'monochrome'].includes(value) ? value : undefined;
+    if (key === 'sidebarRunningBeamStyle') return ['sweep', 'pulse-inner', 'pulse-outside'].includes(value) ? value : undefined;
     if (key === 'videoWallpaperPath') {
       if (typeof value !== 'string' || value.length > 512) return undefined;
       const t = value.trim();
@@ -286,8 +342,10 @@
       if (legacy && (value === 'true' || value === 'false')) return value === 'true';
       return typeof value === 'boolean' ? value : undefined;
     }
-    const n = legacy && typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+    const n = legacy && typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value;
     if (key === 'quotaSyncSeconds') return QUOTA_SYNC_INTERVALS.includes(n) ? n : undefined;
+    if (key === 'fontWeight') return [0, 300, 400, 500, 600, 700].includes(n) ? n : undefined;
+    if (key === 'sidebarProjectLimit') return [-1, 0, 1, 2, 3, 4, 5, 10].includes(n) ? n : undefined;
     const inRange = key === 'autoRotateMin' ? [0, 2, 5, 10, 15, 30].includes(n) : n >= lower && n <= upper;
     return Number.isInteger(n) && inRange ? n : undefined;
   }
@@ -309,9 +367,13 @@
     return normalized;
   }
 
-  function getState() {
+  const CONFIG_ENTRIES = Object.entries(CONFIG_FIELDS);
+  const CONFIG_STORAGE_KEYS = new Set(CONFIG_ENTRIES.map(([, [storage]]) => storage));
+  let cachedState = null;
+
+  function computeState() {
     const current = {};
-    for (const [key, [storage, fallback]] of Object.entries(CONFIG_FIELDS)) {
+    for (const [key, [storage, fallback]] of CONFIG_ENTRIES) {
       let saved = savedInMemory[key];
       if (saved === undefined) {
         try { saved = localStorage.getItem(storage); } catch (e) {}
@@ -321,6 +383,13 @@
         ?? (key === 'bubbleName' ? current.themeName : fallback);
     }
     return current;
+  }
+
+  function getState() {
+    if (!cachedState) {
+      cachedState = computeState();
+    }
+    return Object.assign({}, cachedState);
   }
 
   function compressImageFile(file, maxDim, avatar, callback) {
@@ -697,6 +766,7 @@
         savedInMemory[key] = value;
       }
     }
+    cachedState = null;
     if (!opts.skipSave) persistThemeConfig(patch, Boolean(opts.debounceSave));
     const aiCardToggle = document.getElementById('agy-ai-card-toggle');
     if (aiCardToggle) aiCardToggle.checked = st.showAiCard;
@@ -753,8 +823,7 @@
       .browser-hole-opaque,
       [data-main-content-body="true"],
       [data-side-panel-body="true"],
-      [class*="agy-inset-shell"],
-      [class*="--shell-canvas"],
+      .bg-\\[var\\(--shell-canvas\\)\\],
       .agy-shell div.absolute.bottom-0.pointer-events-none,
       .agy-shell [class*="z-50"] .pointer-events-none.right-full,
       .agy-shell [data-main-content-body="true"] .bg-background,
@@ -1212,10 +1281,47 @@
       syncPrebakedGlass(null);
     }
 
-    const sidePanelCss = st.wpEnabled ? `
+    const sidePanelCss = `
+      /* Zero-reflow split-pane open/close + 120fps GPU compositor entrance for Review & Side Panels */
+      .agy-shell [data-testid="aux-pane-split"] > [data-split-fill-edge],
+      .agy-shell [data-testid="aux-pane-split"] > div[style*="transition: width"],
+      .agy-shell [data-testid="aux-pane-split"] > div[style*="transition: height"] {
+        transition: none !important;
+      }
+      @keyframes agySidePanelEnter {
+        from { opacity: 0; transform: translate3d(12px, 0, 0); }
+        to { opacity: 1; transform: translate3d(0, 0, 0); }
+      }
+      .agy-shell [data-testid="aux-pane-split"][data-split-transition="opening"] [data-side-panel-focus-scope="true"] {
+        will-change: transform, opacity;
+        animation: agySidePanelEnter 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .agy-shell [data-testid="aux-pane-split"][data-split-transition="opening"] [data-side-panel-focus-scope="true"] {
+          animation: none !important;
+        }
+      }
+      /* Isolate layout/paint/style churn inside Review & Side Panels and promote scroll viewports */
+      body:not([data-has-browser-hole="true"]) .agy-shell [data-side-panel-body="true"]:not([data-has-browser-hole="true"]) {
+        contain: layout paint style;
+        isolation: isolate;
+      }
+      .agy-shell [data-side-panel-body="true"] :is(.overflow-y-auto, .overflow-auto),
+      .agy-shell [data-testid="autoscroll-viewport"] {
+        overscroll-behavior: contain;
+        will-change: scroll-position;
+      }
+      .agy-shell [data-side-panel-body="true"] :is(.code-line, [data-index], pre, code),
+      .agy-shell [data-testid="agent-response"] :is(code, .code-block, .code-line, [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"]) {
+        text-shadow: none !important;
+      }
+      .agy-shell [data-side-panel-body="true"] .transition-all {
+        transition-property: color, background-color, border-color, opacity !important;
+      }
+      ${st.wpEnabled ? `
       /* Frosted pre-baked glass + dark/light reading scrim for right-side Artifact / Text / Diff split panels */
       body:not([data-has-browser-hole="true"]) .agy-shell [data-side-panel-body="true"]:not([data-has-browser-hole="true"]) {
-        background: ${mainTheme.aiCardBg || `rgba(${overlayRgb}, 0.72)`} !important;
+        background: ${mainTheme.aiCardBg || `rgba(${overlayRgb}, 0.86)`} !important;
         ${isLight ? `color: ${uiInk} !important;` : ''}
         backdrop-filter: none !important;
         border-left: 1px solid ${mainTheme.aiCardBorder || (isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)')} !important;
@@ -1230,7 +1336,8 @@
         ${isLight ? `color: ${uiInk} !important;` : ''}
         text-shadow: ${isLight ? 'none' : '0 1px 6px rgba(0, 0, 0, 0.85)'};
       }
-    ` : '';
+      ` : ''}
+    `;
 
     const headerCss = mainTheme.headerBg ? `
       /* Frosted top titlebar & seamless L-shaped unified glass (zero live backdrop-filter) */
@@ -1261,25 +1368,25 @@
         will-change: transform;
         clip-path: polygon(0 0, 100% 0, 100% 75px, 256px 75px, 256px 100%, 0 100%);
       }
-      .agy-shell [class*="@container/titlebar"] {
+      .agy-shell .\\@container\\/titlebar {
         background: transparent !important;
         backdrop-filter: none !important;
         border-bottom: 1px solid ${mainTheme.headerBorder || 'rgba(56, 189, 248, 0.10)'} !important;
       }
       ` : `
-      .agy-shell [class*="@container/titlebar"] {
+      .agy-shell .\\@container\\/titlebar {
         background: ${mainTheme.headerBg} !important;
         backdrop-filter: none !important;
         border-bottom: 1px solid ${mainTheme.headerBorder || 'rgba(56, 189, 248, 0.15)'} !important;
       }
       `}
-      .agy-shell [class*="@container/titlebar"] [data-testid="breadcrumb-segment"],
-      .agy-shell [class*="@container/titlebar"] [data-testid="pane-titlebar-toolbar"] button:not(#agy-quota-titlebar-pill):not(#agy-custom-theme-sidebar-btn),
-      .agy-shell [class*="@container/titlebar"] [data-testid="pane-titlebar-toolbar"] button:not(#agy-quota-titlebar-pill):not(#agy-custom-theme-sidebar-btn) span {
+      .agy-shell .\\@container\\/titlebar [data-testid="breadcrumb-segment"],
+      .agy-shell .\\@container\\/titlebar [data-testid="pane-titlebar-toolbar"] button:not(#agy-quota-titlebar-pill):not(#agy-custom-theme-sidebar-btn),
+      .agy-shell .\\@container\\/titlebar [data-testid="pane-titlebar-toolbar"] button:not(#agy-quota-titlebar-pill):not(#agy-custom-theme-sidebar-btn) span {
         color: ${uiInk} !important;
         text-shadow: ${uiShadow};
       }
-      .agy-shell [class*="@container/titlebar"] [data-testid="pane-titlebar-toolbar"] button.border {
+      .agy-shell .\\@container\\/titlebar [data-testid="pane-titlebar-toolbar"] button.border {
         background: ${isLight ? 'rgba(255, 255, 255, 0.56)' : 'rgba(6, 11, 24, 0.36)'} !important;
         border-color: ${pillBorder} !important;
       }
@@ -1320,8 +1427,8 @@
       ${sidebarOuterCss}
       .agy-shell .bg-sidebar:not(.surface-opaque) .bg-sidebar:not(.surface-opaque),
       .agy-shell [data-sidebar="true"] .bg-sidebar:not(.surface-opaque),
-      .agy-shell .bg-sidebar:not(.surface-opaque) [class*="group/headerbtn"],
-      .agy-shell .bg-sidebar:not(.surface-opaque) [class*="group/section-header"] {
+      .agy-shell .bg-sidebar:not(.surface-opaque) .group\\/headerbtn,
+      .agy-shell .bg-sidebar:not(.surface-opaque) .group\\/section-header {
         background: transparent !important;
         backdrop-filter: none !important;
       }
@@ -1339,7 +1446,7 @@
         pointer-events: none !important;
         transition: opacity 0.14s ease !important;
       }
-      .agy-shell .bg-sidebar:not(.surface-opaque) [class*="group/headerbtn"]:hover,
+      .agy-shell .bg-sidebar:not(.surface-opaque) .group\\/headerbtn:hover,
       .agy-shell .bg-sidebar:not(.surface-opaque) a:hover {
         background: ${sidebarHoverBg} !important;
       }
@@ -1659,6 +1766,22 @@
       rules.push(`[data-testid="conversation-view"] { background-color: rgba(${rgb}, ${alpha}) !important; }`);
     }
 
+    if (st.fontWeight > 0) {
+      const w = st.fontWeight;
+      const light = Math.max(100, w - 100);
+      const med = Math.min(900, w + 100);
+      const semi = Math.min(900, w + 200);
+      const bold = Math.min(900, Math.max(700, w + 250));
+      rules.push(`body { --font-weight-light: ${light} !important; --font-weight-normal: ${w} !important; --font-weight-medium: ${med} !important; --font-weight-semibold: ${semi} !important; --font-weight-bold: ${bold} !important; }`);
+      rules.push(`[data-testid="conversation-view"] { font-weight: ${w}; }`);
+      rules.push(`:where([data-testid="conversation-view"] [data-markdown-root] p, [data-testid="conversation-view"] [data-markdown-root] li) { font-weight: ${w}; }`);
+    }
+
+    if (!st.customCssEnabled) {
+      const userCssEl = document.getElementById('agy-user-custom-css');
+      if (userCssEl) userCssEl.remove();
+    }
+
     if (!rules.length) {
       if (el) el.remove();
       return;
@@ -1712,6 +1835,24 @@
       reject(e);
     }
   });
+
+  window.__AGY_APPLY_CUSTOM_CSS__ = (cssText) => {
+    const id = 'agy-user-custom-css';
+    const text = typeof cssText === 'string' ? cssText : '';
+    let el = document.getElementById(id);
+    if (!text.trim() || removed || !getState().customCssEnabled) {
+      if (el) el.remove();
+      return false;
+    }
+    if (!el) {
+      el = document.createElement('style');
+      el.id = id;
+      el.setAttribute('data-agy-owned', '1');
+      (document.head || document.documentElement).appendChild(el);
+    }
+    el.textContent = text;
+    return true;
+  };
 
   // On-demand channel lifecycle manager (0 B when disabled, instant teardown on off/uninstall)
   try { window.__AGY_CHANNELS__?.teardownAll?.(); } catch (e) {}
@@ -1903,6 +2044,8 @@
     clearRpcPending();
     const extrasEl = document.getElementById('antigravity-custom-theme-extras');
     if (extrasEl) extrasEl.remove();
+    const userCssEl = document.getElementById('agy-user-custom-css');
+    if (userCssEl) userCssEl.remove();
     if (Object.keys(pendingSave).length) persistThemeConfig(pendingSave, false);
     window.__AGY_BLUR_GEN__ = (window.__AGY_BLUR_GEN__ || 0) + 1;
     if (window.__AGY_TICK_RAF__) cancelAnimationFrame(window.__AGY_TICK_RAF__);
@@ -2014,7 +2157,7 @@
               <span style="font-size: 17px; font-weight: 600; color: #f4f4f5; letter-spacing: -0.2px;">Custom Theme Studio</span>
               <span id="agy-custom-theme-badge" style="font-size: 11.5px; padding: 2.5px 9px; border-radius: 9999px; background: rgba(224, 142, 85, 0.2); color: #e08e55; font-weight: 500; border: 1px solid rgba(224, 142, 85, 0.3);">${THEME_KEYS.length} Preset${THEME_KEYS.length > 1 ? 's' : ''}</span>
             </div>
-            <button id="agy-theme-modal-close-btn" type="button" style="background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); color: #d4d4d8; cursor: pointer; width: 30px; height: 30px; border-radius: 8px; font-size: 15px; display: flex; align-items: center; justify-content: center; transition: all 0.15s ease;">✕</button>
+            <button id="agy-theme-modal-close-btn" type="button" style="background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); color: #d4d4d8; cursor: pointer; width: 30px; height: 30px; border-radius: 8px; font-size: 15px; display: flex; align-items: center; justify-content: center; transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;">✕</button>
           </div>
           <div id="agy-theme-modal-body" style="flex: 1; overflow-y: auto; height: 100%;"></div>
         </div>
@@ -2248,6 +2391,104 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <input id="agy-vwp-path" type="text" value="${escapeHtml(st.videoWallpaperPath || '')}" placeholder="Local .mp4 / .webm path for Live Video Wallpaper..." style="flex: 1; min-width: 240px; background: rgba(0,0,0,0.35); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 7px; padding: 5px 9px; font-size: 12px;" />
             <button id="agy-vwp-apply" type="button" style="padding: 5px 10px; border-radius: 7px; background: rgba(255,255,255,0.09); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer;">Apply Video</button>
+          </div>
+        </div>
+
+        <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.72)'}; border-radius: 12px; padding: 14px 20px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+            <div>
+              <div style="font-size: 14px; font-weight: 600; color: #f4f4f5; margin-bottom: 2px;">⚡ Powertools Suite (Pure Rust Channels)</div>
+              <div style="font-size: 12px; color: #a1a1aa;">Border beams, compact density, bubble tint, unread badge, SSH/long-paste helpers, full-text transcript search, Markdown export &amp; custom.css hot-reload.</div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <button id="agy-pt-open-search" type="button" style="padding: 4px 9px; border-radius: 7px; background: rgba(255,255,255,0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 11.5px; cursor: pointer;">🔍 Search Chats</button>
+              <button id="agy-pt-open-export" type="button" style="padding: 4px 9px; border-radius: 7px; background: rgba(255,255,255,0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 11.5px; cursor: pointer;">📄 Export .md</button>
+              <button id="agy-pt-beam-preview" type="button" style="padding: 4px 9px; border-radius: 7px; background: rgba(255,255,255,0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 11.5px; cursor: pointer;">✨ Preview Beam</button>
+            </div>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07);">
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-beam" type="checkbox" ${st.composerWorkingBeam ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Working Beam</label>
+            <select id="agy-pt-beam-pal" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+              ${['gemini', 'aurora', 'colorful', 'neon', 'accent', 'quota'].map(p => `<option value="${p}" ${st.composerWorkingBeamPalette === p ? 'selected' : ''}>Beam: ${p}</option>`).join('')}
+            </select>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
+              Speed
+              <input id="agy-pt-beam-speed" type="range" min="25" max="200" step="5" value="${st.composerWorkingBeamSpeed}" style="width: 68px; accent-color: ${mainTheme.primary}; height: 5px; cursor: pointer;" />
+              <span id="agy-pt-beam-speed-val" style="min-width: 34px;">${(st.composerWorkingBeamSpeed / 100).toFixed(2)}x</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-halo" type="checkbox" ${st.composerQuotaHalo ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Quota Halo</label>
+            <select id="agy-pt-halo-win" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+              <option value="auto" ${st.composerQuotaHaloWindow === 'auto' ? 'selected' : ''}>Halo: Auto</option>
+              <option value="5h" ${st.composerQuotaHaloWindow === '5h' ? 'selected' : ''}>Halo: 5h</option>
+              <option value="weekly" ${st.composerQuotaHaloWindow === 'weekly' ? 'selected' : ''}>Halo: Weekly</option>
+            </select>
+            <select id="agy-pt-halo-tone" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+              <option value="semantic" ${st.composerQuotaHaloTone === 'semantic' ? 'selected' : ''}>Semantic</option>
+              <option value="monochrome" ${st.composerQuotaHaloTone === 'monochrome' ? 'selected' : ''}>Mono</option>
+            </select>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-sb-beam" type="checkbox" ${st.sidebarRunningBeam ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Sidebar Beam</label>
+            <select id="agy-pt-sb-style" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+              <option value="sweep" ${st.sidebarRunningBeamStyle === 'sweep' ? 'selected' : ''}>Sweep</option>
+              <option value="pulse-inner" ${st.sidebarRunningBeamStyle === 'pulse-inner' ? 'selected' : ''}>Inner Pulse</option>
+              <option value="pulse-outside" ${st.sidebarRunningBeamStyle === 'pulse-outside' ? 'selected' : ''}>Outer Pulse</option>
+            </select>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07);">
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-compact" type="checkbox" ${st.compactChat ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Compact Chat (1.4)</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-badge" type="checkbox" ${st.taskbarBadge ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Taskbar Unread (N)</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-outline" type="checkbox" ${st.keepTurnOutline ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Keep Outline</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-pin-ov" type="checkbox" ${st.pinOverview ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Pin Overview</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
+              Weight
+              <select id="agy-pt-fw" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+                <option value="0" ${st.fontWeight === 0 ? 'selected' : ''}>Default</option>
+                ${[300, 400, 500, 600, 700].map(w => `<option value="${w}" ${st.fontWeight === w ? 'selected' : ''}>${w}</option>`).join('')}
+              </select>
+            </label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
+              Chats/Proj
+              <select id="agy-pt-sb-limit" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+                <option value="0" ${st.sidebarProjectLimit === 0 ? 'selected' : ''}>Default</option>
+                ${[1, 2, 3, 4, 5, 10].map(n => `<option value="${n}" ${st.sidebarProjectLimit === n ? 'selected' : ''}>${n}</option>`).join('')}
+                <option value="-1" ${st.sidebarProjectLimit === -1 ? 'selected' : ''}>Show All</option>
+              </select>
+            </label>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07);">
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-btint" type="checkbox" ${st.userBubbleTint ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Tint User Bubble</label>
+            <select id="agy-pt-bpreset" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+              ${['accent', 'slate', 'ocean', 'sage', 'sand', 'plum', 'custom'].map(p => `<option value="${p}" ${st.userBubblePreset === p ? 'selected' : ''}>Tint: ${p}</option>`).join('')}
+            </select>
+            <input id="agy-pt-bcolor" type="color" value="${escapeHtml(st.userBubbleColor || '#2F75C3')}" style="width: 28px; height: 22px; border: 1px solid rgba(255,255,255,0.2); border-radius: 5px; background: transparent; cursor: pointer;" />
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
+              Blend
+              <input id="agy-pt-bstrength" type="range" min="10" max="100" value="${st.userBubbleStrength}" style="width: 68px; accent-color: ${mainTheme.primary}; height: 5px; cursor: pointer;" />
+              <span id="agy-pt-bstrength-val" style="min-width: 30px;">${st.userBubbleStrength}%</span>
+            </label>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07);">
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-ssh" type="checkbox" ${st.sshCommandPaste ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>SSH Paste</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-drop" type="checkbox" ${st.largeFileDrop ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>&gt;20MB Drop Ref</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-paste" type="checkbox" ${st.pasteCollapse ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Auto-Attach Long Paste</label>
+            <input id="agy-pt-paste-thr" type="number" min="200" max="100000" step="200" value="${st.pasteCollapseThreshold}" title="Min characters to auto-attach as .txt" style="width: 78px; background: rgba(0,0,0,0.35); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 6px; padding: 2px 6px; font-size: 12px;" />
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-search" type="checkbox" ${st.transcriptSearch ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Full-Text Search</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-export" type="checkbox" ${st.markdownExport ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Markdown Export</label>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07);">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+              <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-pt-css-en" type="checkbox" ${st.customCssEnabled ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Enable Custom CSS Hot-Reload (<code style="font-size:11px;">custom.css</code>)</label>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <button id="agy-pt-css-load" type="button" style="padding: 3px 8px; border-radius: 6px; background: rgba(255,255,255,0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 11.5px; cursor: pointer;">Load</button>
+                <button id="agy-pt-css-save" type="button" style="padding: 3px 8px; border-radius: 6px; background: rgba(255,255,255,0.12); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 11.5px; cursor: pointer;">Save custom.css</button>
+              </div>
+            </div>
+            <textarea id="agy-pt-css-editor" rows="3" placeholder="/* Custom CSS saved atomically to custom.css and hot-reloaded by Rust daemon */" style="width: 100%; box-sizing: border-box; resize: vertical; background: rgba(0,0,0,0.38); color: #e4e4e7; border: 1px solid ${mainTheme.borderColor}; border-radius: 7px; padding: 6px 8px; font: 11.5px/1.4 ui-monospace, Consolas, monospace;"></textarea>
+            <div id="agy-pt-css-status" style="font-size: 11px; color: #94a3b8;"></div>
           </div>
         </div>
 
@@ -2559,6 +2800,165 @@
       });
     }
 
+    // Powertools (Pure Rust Channels) controls
+    bindCheck('#agy-pt-beam', 'composerWorkingBeam');
+    bindSelect('#agy-pt-beam-pal', 'composerWorkingBeamPalette');
+    bindCheck('#agy-pt-halo', 'composerQuotaHalo');
+    bindSelect('#agy-pt-halo-win', 'composerQuotaHaloWindow');
+    bindSelect('#agy-pt-halo-tone', 'composerQuotaHaloTone');
+    bindCheck('#agy-pt-sb-beam', 'sidebarRunningBeam');
+    bindSelect('#agy-pt-sb-style', 'sidebarRunningBeamStyle');
+    bindCheck('#agy-pt-compact', 'compactChat');
+    bindCheck('#agy-pt-badge', 'taskbarBadge');
+    bindCheck('#agy-pt-outline', 'keepTurnOutline');
+    bindCheck('#agy-pt-pin-ov', 'pinOverview');
+    bindSelect('#agy-pt-fw', 'fontWeight', true);
+    bindSelect('#agy-pt-sb-limit', 'sidebarProjectLimit', true);
+    bindCheck('#agy-pt-btint', 'userBubbleTint');
+    bindSelect('#agy-pt-bpreset', 'userBubblePreset');
+    bindCheck('#agy-pt-ssh', 'sshCommandPaste');
+    bindCheck('#agy-pt-drop', 'largeFileDrop');
+    bindCheck('#agy-pt-paste', 'pasteCollapse');
+    bindCheck('#agy-pt-search', 'transcriptSearch');
+    bindCheck('#agy-pt-export', 'markdownExport');
+    bindCheck('#agy-pt-css-en', 'customCssEnabled');
+
+    const beamSpeedSlider = container.querySelector('#agy-pt-beam-speed');
+    const beamSpeedVal = container.querySelector('#agy-pt-beam-speed-val');
+    if (beamSpeedSlider) {
+      beamSpeedSlider.addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10) || 100;
+        if (beamSpeedVal) beamSpeedVal.textContent = (v / 100).toFixed(2) + 'x';
+        applyTheme({ composerWorkingBeamSpeed: v }, { debounceSave: true });
+      });
+    }
+    const bColorInput = container.querySelector('#agy-pt-bcolor');
+    const bPresetSelect = container.querySelector('#agy-pt-bpreset');
+    const bTintChk = container.querySelector('#agy-pt-btint');
+    if (bColorInput) {
+      bColorInput.addEventListener('input', (e) => {
+        const hex = String(e.target.value || '').trim().toUpperCase();
+        if (/^#[0-9A-F]{6}$/.test(hex)) {
+          if (bPresetSelect) bPresetSelect.value = 'custom';
+          const patch = { userBubbleColor: hex, userBubblePreset: 'custom' };
+          if (!getState().userBubbleTint) {
+            patch.userBubbleTint = true;
+            if (bTintChk) bTintChk.checked = true;
+          }
+          applyTheme(patch, { debounceSave: true });
+        }
+      });
+    }
+    const bStrengthSlider = container.querySelector('#agy-pt-bstrength');
+    const bStrengthVal = container.querySelector('#agy-pt-bstrength-val');
+    if (bStrengthSlider) {
+      bStrengthSlider.addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10) || 20;
+        if (bStrengthVal) bStrengthVal.textContent = v + '%';
+        applyTheme({ userBubbleStrength: v }, { debounceSave: true });
+      });
+    }
+    const pasteThrInput = container.querySelector('#agy-pt-paste-thr');
+    if (pasteThrInput) {
+      pasteThrInput.addEventListener('change', (e) => {
+        const v = Math.max(200, Math.min(100000, parseInt(e.target.value, 10) || 2000));
+        e.target.value = String(v);
+        applyTheme({ pasteCollapseThreshold: v });
+      });
+    }
+    function invokeWhenReady(getter, invoke, maxWaitMs = 1500) {
+      const immediate = getter();
+      if (typeof immediate === 'function') {
+        invoke(immediate);
+        return;
+      }
+      const start = Date.now();
+      const timer = setInterval(() => {
+        const fn = getter();
+        if (typeof fn === 'function') {
+          clearInterval(timer);
+          invoke(fn);
+        } else if (Date.now() - start >= maxWaitMs) {
+          clearInterval(timer);
+        }
+      }, 100);
+    }
+    const ptOpenSearch = container.querySelector('#agy-pt-open-search');
+    const ptSearchChk = container.querySelector('#agy-pt-search');
+    if (ptOpenSearch) {
+      ptOpenSearch.addEventListener('click', () => {
+        if (!getState().transcriptSearch) {
+          applyTheme({ transcriptSearch: true });
+          if (ptSearchChk) ptSearchChk.checked = true;
+        }
+        invokeWhenReady(() => window.__AGY_TRANSCRIPT_TOOLS__?.openSearch, (fn) => fn());
+      });
+    }
+    const ptOpenExport = container.querySelector('#agy-pt-open-export');
+    const ptExportChk = container.querySelector('#agy-pt-export');
+    if (ptOpenExport) {
+      ptOpenExport.addEventListener('click', () => {
+        if (!getState().markdownExport) {
+          applyTheme({ markdownExport: true });
+          if (ptExportChk) ptExportChk.checked = true;
+        }
+        invokeWhenReady(() => window.__AGY_TRANSCRIPT_TOOLS__?.openExport, (fn) => fn());
+      });
+    }
+    const ptBeamPreview = container.querySelector('#agy-pt-beam-preview');
+    const ptBeamChk = container.querySelector('#agy-pt-beam');
+    if (ptBeamPreview) {
+      ptBeamPreview.addEventListener('click', () => {
+        if (!getState().composerWorkingBeam) {
+          applyTheme({ composerWorkingBeam: true });
+          if (ptBeamChk) ptBeamChk.checked = true;
+        }
+        invokeWhenReady(() => window.__AGY_BEAM_PREVIEW__, (fn) => fn(4500));
+      });
+    }
+    const cssLoadBtn = container.querySelector('#agy-pt-css-load');
+    const cssSaveBtn = container.querySelector('#agy-pt-css-save');
+    const cssEditor = container.querySelector('#agy-pt-css-editor');
+    const cssStatus = container.querySelector('#agy-pt-css-status');
+    const cssEnChk = container.querySelector('#agy-pt-css-en');
+    if (cssLoadBtn && cssEditor) {
+      cssLoadBtn.addEventListener('click', async () => {
+        if (typeof window.__AGY_RPC_CALL__ !== 'function') return;
+        try {
+          const res = await window.__AGY_RPC_CALL__('agyCustomCssCall', { action: 'load' });
+          if (res?.ok) {
+            cssEditor.value = res.css || '';
+            if (cssStatus) cssStatus.textContent = `Loaded ${res.path || 'custom.css'}`;
+          } else if (cssStatus) {
+            cssStatus.textContent = `Load failed: ${res?.error || 'error'}`;
+          }
+        } catch (err) {
+          if (cssStatus) cssStatus.textContent = `Load failed: ${err?.message || 'error'}`;
+        }
+      });
+    }
+    if (cssSaveBtn && cssEditor) {
+      cssSaveBtn.addEventListener('click', async () => {
+        if (typeof window.__AGY_RPC_CALL__ !== 'function') return;
+        try {
+          // Enable customCssEnabled BEFORE sending save RPC so daemon config is updated before sync_session_custom_css runs.
+          if (!getState().customCssEnabled) {
+            applyTheme({ customCssEnabled: true });
+            if (cssEnChk) cssEnChk.checked = true;
+          }
+          const res = await window.__AGY_RPC_CALL__('agyCustomCssCall', { action: 'save', css: cssEditor.value });
+          if (res?.ok) {
+            window.__AGY_APPLY_CUSTOM_CSS__?.(cssEditor.value);
+            if (cssStatus) cssStatus.textContent = `Saved ${res.bytes} B -> ${res.path || 'custom.css'}`;
+          } else if (cssStatus) {
+            cssStatus.textContent = `Save failed: ${res?.error || 'error'}`;
+          }
+        } catch (err) {
+          if (cssStatus) cssStatus.textContent = `Save failed: ${err?.message || 'error'}`;
+        }
+      });
+    }
+
     const imageStatus = container.querySelector('#agy-image-status');
     function bindImageRecovery(selector, recover) {
       const button = container.querySelector(selector);
@@ -2807,6 +3207,33 @@
       setVal('#agy-conv-overlay', defaults.convOverlay);
       if (convOverlayVal) convOverlayVal.textContent = defaults.convOverlay + '%';
       setVal('#agy-vwp-path', defaults.videoWallpaperPath);
+      setChk('#agy-pt-beam', defaults.composerWorkingBeam);
+      setVal('#agy-pt-beam-pal', defaults.composerWorkingBeamPalette);
+      setVal('#agy-pt-beam-speed', defaults.composerWorkingBeamSpeed);
+      if (beamSpeedVal) beamSpeedVal.textContent = (defaults.composerWorkingBeamSpeed / 100).toFixed(2) + 'x';
+      setChk('#agy-pt-halo', defaults.composerQuotaHalo);
+      setVal('#agy-pt-halo-win', defaults.composerQuotaHaloWindow);
+      setVal('#agy-pt-halo-tone', defaults.composerQuotaHaloTone);
+      setChk('#agy-pt-sb-beam', defaults.sidebarRunningBeam);
+      setVal('#agy-pt-sb-style', defaults.sidebarRunningBeamStyle);
+      setChk('#agy-pt-compact', defaults.compactChat);
+      setChk('#agy-pt-badge', defaults.taskbarBadge);
+      setChk('#agy-pt-outline', defaults.keepTurnOutline);
+      setChk('#agy-pt-pin-ov', defaults.pinOverview);
+      setVal('#agy-pt-fw', defaults.fontWeight);
+      setVal('#agy-pt-sb-limit', defaults.sidebarProjectLimit);
+      setChk('#agy-pt-btint', defaults.userBubbleTint);
+      setVal('#agy-pt-bpreset', defaults.userBubblePreset);
+      setVal('#agy-pt-bcolor', defaults.userBubbleColor);
+      setVal('#agy-pt-bstrength', defaults.userBubbleStrength);
+      if (bStrengthVal) bStrengthVal.textContent = defaults.userBubbleStrength + '%';
+      setChk('#agy-pt-ssh', defaults.sshCommandPaste);
+      setChk('#agy-pt-drop', defaults.largeFileDrop);
+      setChk('#agy-pt-paste', defaults.pasteCollapse);
+      setVal('#agy-pt-paste-thr', defaults.pasteCollapseThreshold);
+      setChk('#agy-pt-search', defaults.transcriptSearch);
+      setChk('#agy-pt-export', defaults.markdownExport);
+      setChk('#agy-pt-css-en', defaults.customCssEnabled);
 
       container.querySelectorAll('.agy-preset-card').forEach(c => {
         const isSel = c.dataset.name === DEFAULT_THEME_KEY;
@@ -3058,7 +3485,7 @@
 
     const split = shell.querySelector('[data-testid="sidebar-split"]');
     const sidebarPane = split ? split.firstElementChild : null;
-    const titleBar = shell.querySelector('[class*="@container/titlebar"]');
+    const titleBar = shell.querySelector('.\\@container\\/titlebar');
     const sw = sidebarPane ? Math.round(sidebarPane.getBoundingClientRect().width) : 0;
     const shellRect = shell.getBoundingClientRect();
     const hdrBottom = titleBar ? Math.round(titleBar.getBoundingClientRect().bottom - shellRect.top) : 35;
@@ -3092,29 +3519,6 @@
       delete shell.dataset.agyHoleActive;
     }
     ms.holeClip = '';
-
-    const sideBody = shell.querySelector('[data-side-panel-body="true"]');
-    if (sideBody) {
-      if (window.__AGY_SHELL_RO__ && window.__AGY_SIDE_EL__ !== sideBody) {
-        try { window.__AGY_SHELL_RO__.observe(sideBody); } catch (e) {}
-        window.__AGY_SIDE_EL__ = sideBody;
-      }
-      const sRect = sideBody.getBoundingClientRect();
-      const hasContent = sideBody.children.length > 0;
-      if (hasContent && sRect.width > 24 && sRect.height > 24 && sRect.left < shellRect.right - 8 && sRect.right > shellRect.left + 8) {
-        const sl = Math.max(sw, Math.round(sRect.left - shellRect.left));
-        const st = Math.max(hdrBottom, Math.round(sRect.top - shellRect.top));
-        const sr = Math.min(Math.round(shellRect.width), Math.max(sl, Math.round(sRect.right - shellRect.left)));
-        const sb = Math.min(Math.round(shellRect.height), Math.max(st, Math.round(sRect.bottom - shellRect.top)));
-        if (sr - sl > 20 && sb - st > 20) {
-          ms.beforeClip = `polygon(evenodd, 0 0, 100% 0, 100% ${hdrBottom}px, ${sw}px ${hdrBottom}px, ${sw}px 100%, 0 100%, 0 0, ${sl}px ${st}px, ${sr}px ${st}px, ${sr}px ${sb}px, ${sl}px ${sb}px, ${sl}px ${st}px)`;
-          flushMetricsStyle();
-          return;
-        }
-      }
-    } else {
-      window.__AGY_SIDE_EL__ = null;
-    }
     ms.beforeClip = baseLClip;
     flushMetricsStyle();
   }
@@ -3154,14 +3558,7 @@
     if (!needsSync) {
       const hasHoleAttr = document.body.getAttribute('data-has-browser-hole') === 'true';
       const holeEl = hasHoleAttr ? shell.querySelector('[data-browser-hole]:not([data-browser-hole="false"])') : null;
-      const sideBody = shell.querySelector('[data-side-panel-body="true"]');
-      const sideHasContent = Boolean(sideBody && sideBody.children.length > 0);
-      if (
-        holeEl !== window.__AGY_HOLE_EL__ ||
-        sideBody !== window.__AGY_SIDE_EL__ ||
-        sideHasContent !== Boolean(window.__AGY_SIDE_HAS_CONTENT__)
-      ) {
-        window.__AGY_SIDE_HAS_CONTENT__ = sideHasContent;
+      if (holeEl !== window.__AGY_HOLE_EL__) {
         needsSync = true;
       }
     }
@@ -4061,10 +4458,10 @@
               ${badge ? `<span style="font-size:9px;padding:0.5px 5.5px;border-radius:999px;background:${mainTheme.glow};color:${mainTheme.primary};border:1px solid ${mainTheme.borderColor};font-weight:700;letter-spacing:0.4px;">${motif.sym1} ${escapeHtml(badge.toUpperCase())}</span>` : ''}
             </div>
             <div style="display:inline-flex;align-items:center;gap:1px;">
-              <button id="agy-quota-sb-next" type="button" title="Đổi ngay sang ảnh 2K & giao diện tiếp theo" style="background:transparent;border:none;color:${mutedCol};cursor:pointer;padding:3px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:all 0.15s ease;">
+              <button id="agy-quota-sb-next" type="button" title="Đổi ngay sang ảnh 2K & giao diện tiếp theo" style="background:transparent;border:none;color:${mutedCol};cursor:pointer;padding:3px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:background-color 0.15s ease, color 0.15s ease;">
                 ${NEXT_WP_ICON_SVG}
               </button>
-              <button id="agy-quota-sb-sync" type="button" title="Đồng bộ Gemini Quota (5h & 1w)" style="background:transparent;border:none;color:${mutedCol};cursor:pointer;padding:3px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:all 0.15s ease;">
+              <button id="agy-quota-sb-sync" type="button" title="Đồng bộ Gemini Quota (5h & 1w)" style="background:transparent;border:none;color:${mutedCol};cursor:pointer;padding:3px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:background-color 0.15s ease, color 0.15s ease;">
                 <span class="${syncing ? 'agy-quota-spinning' : ''}" style="display:inline-flex;">${REFRESH_ICON_SVG}</span>
               </button>
             </div>
@@ -4251,33 +4648,57 @@
     hookShellMetrics(forceMetrics);
   }
 
-  function isOwnQuotaMutation(m) {
-    const t = m && m.target;
-    if (!t || t.nodeType !== 1) return false;
-    return Boolean(t.closest && t.closest('#agy-quota-sidebar-card, #agy-quota-titlebar-pill, #agy-quota-popover'));
+  const IGNORED_TICK_SCOPE = '#agy-quota-sidebar-card, #agy-quota-titlebar-pill, #agy-quota-popover, [data-agy-owned="1"], [data-side-panel-body="true"], [data-testid="conversation-view"], .monaco-editor, .xterm';
+
+  function isIgnoredShellMutation(m) {
+    if (!m || m.type === 'attributes') return false;
+    const t = m.target;
+    if (!t || t.nodeType !== 1 || typeof t.closest !== 'function') return false;
+    if (!t.closest(IGNORED_TICK_SCOPE)) return false;
+    if (m.addedNodes && m.addedNodes.length > 0) {
+      for (let i = 0; i < m.addedNodes.length; i++) {
+        const n = m.addedNodes[i];
+        if (n && n.nodeType === 1 && n.classList && n.classList.contains('settings-modal-container')) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   function scheduleTick(mutations) {
     if (removed) return;
-    if (Array.isArray(mutations) && mutations.length > 0 && mutations.every(isOwnQuotaMutation)) {
-      return;
-    }
-    const attrChanged = Array.isArray(mutations) && mutations.some((m) => m.type === 'attributes');
-    if (attrChanged) {
-      window.__AGY_FORCE_METRICS__ = true;
-      if (window.__AGY_TICK_TIMER__) {
-        clearTimeout(window.__AGY_TICK_TIMER__);
-        window.__AGY_TICK_TIMER__ = 0;
+    if (Array.isArray(mutations) && mutations.length > 0) {
+      let hasRelevant = false;
+      let attrChanged = false;
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        if (m.type === 'attributes') {
+          attrChanged = true;
+          hasRelevant = true;
+          break;
+        }
+        if (!isIgnoredShellMutation(m)) {
+          hasRelevant = true;
+        }
       }
-      if (!window.__AGY_TICK_RAF__) {
-        window.__AGY_TICK_RAF__ = requestAnimationFrame(() => {
-          window.__AGY_TICK_RAF__ = 0;
-          const force = Boolean(window.__AGY_FORCE_METRICS__);
-          window.__AGY_FORCE_METRICS__ = false;
-          tick(force);
-        });
+      if (!hasRelevant) return;
+      if (attrChanged) {
+        window.__AGY_FORCE_METRICS__ = true;
+        if (window.__AGY_TICK_TIMER__) {
+          clearTimeout(window.__AGY_TICK_TIMER__);
+          window.__AGY_TICK_TIMER__ = 0;
+        }
+        if (!window.__AGY_TICK_RAF__) {
+          window.__AGY_TICK_RAF__ = requestAnimationFrame(() => {
+            window.__AGY_TICK_RAF__ = 0;
+            const force = Boolean(window.__AGY_FORCE_METRICS__);
+            window.__AGY_FORCE_METRICS__ = false;
+            tick(force);
+          });
+        }
+        return;
       }
-      return;
     }
     if (window.__AGY_TICK_RAF__ || window.__AGY_TICK_TIMER__) return;
     const mounted = Boolean(document.getElementById('agy-custom-theme-sidebar-btn'));
@@ -4337,6 +4758,9 @@
   window.__AGY_SCROLL_AC__ = new AbortController();
   window.addEventListener('load', () => scheduleTitleBarSync(), { signal: window.__AGY_SCROLL_AC__.signal });
   window.addEventListener('storage', (event) => {
+    if (!event.key || CONFIG_STORAGE_KEYS.has(event.key)) {
+      cachedState = null;
+    }
     if (event.key === STORAGE_QUOTA_CACHE) refreshQuotaWidgets();
   }, { signal: window.__AGY_SCROLL_AC__.signal });
   window.addEventListener('focus', () => {

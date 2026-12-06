@@ -10,6 +10,7 @@ pub mod installer;
 pub mod launcher;
 pub mod media_server;
 pub mod paths;
+pub mod proxy_detect;
 pub mod rpc;
 pub mod sys;
 pub mod ws;

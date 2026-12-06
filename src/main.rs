@@ -7,6 +7,10 @@ use agy_theme::installer::{
     install, print_status, start_daemon, stop_daemon, uninstall_with_options,
 };
 use agy_theme::paths::{configure_session, AppPaths};
+use agy_theme::proxy_detect::detect_local_proxies;
+use agy_theme::rpc::transcripts::{
+    default_app_data_dir, export_conversation_markdown, search_transcripts, session_stats,
+};
 use agy_theme::sys::process_memory_stats;
 use std::env;
 use std::path::PathBuf;
@@ -38,6 +42,14 @@ COMMANDS:
   verify      Live CDP inspection (themeActive, zero live blur, pills, browser hole)
   themes      List all configured presets in themes/themes.json
   channels    List all on-demand feature channels, status, and byte budgets
+  search      Pure-Rust full-text search across Antigravity transcripts
+                <query> [--scope all|text|code] [--max <n>] [--json]
+  export      Pure-Rust export of a conversation transcript to Markdown
+                <conversation-id|latest> [--tools] [--thinking] [--out <file>]
+  stats       Pure-Rust telemetry & checklist summary for a conversation
+                [conversation-id|latest] [--json]
+  proxy-detect  Auto-detect running local HTTP/SOCKS5 proxies (Pure Rust)
+                [--json]
 
 GLOBAL OPTIONS:
   --root <dir>    Override repository root directory (default: auto-detected)
@@ -289,6 +301,213 @@ fn run_cli() -> Result<ExitCode, String> {
                     id.budget_bytes() as f64 / 1024.0,
                     id.label()
                 );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "search" => {
+            let mut query_parts = Vec::new();
+            let mut scope = "all".to_string();
+            let mut max_results = 20usize;
+            let mut as_json = false;
+            let mut literal_rest = false;
+            let mut idx = 0;
+            while idx < rest.len() {
+                if literal_rest {
+                    query_parts.push(rest[idx].clone());
+                    idx += 1;
+                    continue;
+                }
+                match rest[idx].as_str() {
+                    "--" => literal_rest = true,
+                    "--scope" => {
+                        let s = take_value(rest, &mut idx, "--scope")?;
+                        if !matches!(s.as_str(), "all" | "text" | "code") {
+                            return Err(format!(
+                                "Invalid --scope value '{s}'. Expected: all, text, or code."
+                            ));
+                        }
+                        scope = s;
+                    }
+                    "--max" => {
+                        let v = take_value(rest, &mut idx, "--max")?;
+                        max_results = v
+                            .parse()
+                            .map_err(|_| format!("Invalid --max value: {v}"))?;
+                    }
+                    "--json" => as_json = true,
+                    other if other.starts_with('-') => {
+                        return Err(format!("Unknown search option: {other}"));
+                    }
+                    other => query_parts.push(other.to_string()),
+                }
+                idx += 1;
+            }
+            let query = query_parts.join(" ");
+            if query.trim().is_empty() {
+                return Err(
+                    "Usage: agy-theme search <query> [--scope all|text|code] [--max <n>] [--json]"
+                        .into(),
+                );
+            }
+            let app_dir = default_app_data_dir();
+            let res = search_transcripts(&query, &scope, max_results, &app_dir);
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                let hits = res["results"].as_array().cloned().unwrap_or_default();
+                let scanned = res["scannedConversations"].as_u64().unwrap_or(0);
+                println!(
+                    "[search] {} match(es) across {} conversation(s) for \"{}\" (scope={}):",
+                    hits.len(),
+                    scanned,
+                    query,
+                    scope
+                );
+                for (i, hit) in hits.iter().enumerate() {
+                    println!(
+                        "  {:>2}. [{}] {} (turn #{}) — {}",
+                        i + 1,
+                        hit["kind"].as_str().unwrap_or("text"),
+                        hit["title"].as_str().unwrap_or(""),
+                        hit["turnNumber"].as_u64().unwrap_or(1),
+                        hit["conversationId"].as_str().unwrap_or("")
+                    );
+                    println!("      {}", hit["snippet"].as_str().unwrap_or(""));
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "export" => {
+            let mut cid = "latest".to_string();
+            let mut include_tools = false;
+            let mut include_thinking = false;
+            let mut out_path: Option<PathBuf> = None;
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--tools" => include_tools = true,
+                    "--thinking" => include_thinking = true,
+                    "--out" => out_path = Some(PathBuf::from(take_value(rest, &mut idx, "--out")?)),
+                    other if !other.starts_with('-') => cid = other.to_string(),
+                    other => return Err(format!("Unknown export option: {other}")),
+                }
+                idx += 1;
+            }
+            let app_dir = default_app_data_dir();
+            let res = export_conversation_markdown(
+                &cid,
+                include_tools,
+                include_thinking,
+                None,
+                &app_dir,
+            );
+            if res["ok"].as_bool() != Some(true) {
+                return Err(format!(
+                    "Export failed: {}",
+                    res["error"].as_str().unwrap_or("unknown")
+                ));
+            }
+            let md = res["markdown"].as_str().unwrap_or("");
+            if let Some(target) = out_path {
+                agy_theme::config::atomic_write(&target, md.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "[export] Wrote {} ({} turns, ~{} tokens) to {}",
+                    res["filename"].as_str().unwrap_or("conversation.md"),
+                    res["turnCount"].as_u64().unwrap_or(0),
+                    res["estTokens"].as_u64().unwrap_or(0),
+                    target.display()
+                );
+            } else {
+                print!("{md}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "stats" => {
+            let mut cid = "latest".to_string();
+            let mut as_json = false;
+            for arg in rest {
+                if arg == "--json" {
+                    as_json = true;
+                } else if !arg.starts_with('-') {
+                    cid = arg.clone();
+                } else {
+                    return Err(format!("Unknown stats option: {arg}"));
+                }
+            }
+            let app_dir = default_app_data_dir();
+            let res = session_stats(&cid, &app_dir);
+            if res["ok"].as_bool() != Some(true) {
+                return Err(format!(
+                    "Stats failed: {}",
+                    res["error"].as_str().unwrap_or("unknown")
+                ));
+            }
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                println!(
+                    "[stats] {} ({})",
+                    res["title"].as_str().unwrap_or(""),
+                    res["conversationId"].as_str().unwrap_or("")
+                );
+                println!(
+                    "  Turns: {} | Steps: {} | Thinking: {} | Errors: {} | Est. Tokens: ~{}",
+                    res["turnCount"].as_u64().unwrap_or(0),
+                    res["stepCount"].as_u64().unwrap_or(0),
+                    res["thinkingCount"].as_u64().unwrap_or(0),
+                    res["errorCount"].as_u64().unwrap_or(0),
+                    res["estTotalTokens"].as_u64().unwrap_or(0)
+                );
+                let tools = &res["tools"];
+                println!(
+                    "  Tools: {} total (reads={}, writes={}, cmds={}, search={}, other={})",
+                    tools["total"].as_u64().unwrap_or(0),
+                    tools["reads"].as_u64().unwrap_or(0),
+                    tools["writes"].as_u64().unwrap_or(0),
+                    tools["commands"].as_u64().unwrap_or(0),
+                    tools["search"].as_u64().unwrap_or(0),
+                    tools["other"].as_u64().unwrap_or(0)
+                );
+                if let Some(tasks) = res["tasks"].as_array() {
+                    if !tasks.is_empty() {
+                        let done = tasks
+                            .iter()
+                            .filter(|t| t["status"].as_str() == Some("done"))
+                            .count();
+                        println!("  Checklist: {done}/{} done", tasks.len());
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "proxy-detect" => {
+            let mut as_json = false;
+            for arg in rest {
+                if arg == "--json" {
+                    as_json = true;
+                } else {
+                    return Err(format!("Unknown proxy-detect option: {arg}"));
+                }
+            }
+            let found = detect_local_proxies();
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_default()
+                );
+            } else if found.is_empty() {
+                println!("[proxy-detect] No running local proxies detected.");
+            } else {
+                println!("[proxy-detect] Detected {} local proxy candidate(s):", found.len());
+                for c in found {
+                    let state = if c.reachable {
+                        format!("OPEN ({}ms)", c.latency_ms.unwrap_or(0))
+                    } else {
+                        "ENV (unreachable)".to_string()
+                    };
+                    println!("  - {:<28} [{:<17}] {} ({})", c.url, state, c.label, c.source);
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

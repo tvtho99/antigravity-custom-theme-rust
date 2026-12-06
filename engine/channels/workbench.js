@@ -29,10 +29,22 @@
   function createWorkbenchController() {
     let disposed = false;
     let scanTimer = 0;
+    let pendingIframeSync = true;
     let outlineBtn = null;
     let outlinePop = null;
     let mo = null;
     const ac = new AbortController();
+    const IGNORED_MUTATION_SEL = '[data-side-panel-body="true"], [data-agy-owned="1"], .monaco-editor, .xterm, #agy-quota-sidebar-card, #agy-quota-titlebar-pill, #agy-quota-popover';
+
+    function countLinesFast(text) {
+      if (!text) return 1;
+      let count = 1;
+      let idx = -1;
+      while ((idx = text.indexOf('\n', idx + 1)) !== -1) {
+        count += 1;
+      }
+      return count;
+    }
 
     function ensureStyle() {
       if (!document.getElementById(STYLE_ID)) {
@@ -50,7 +62,7 @@
         if (pre.dataset.agyWbCode === '1') continue;
         const code = pre.querySelector('code');
         if (!code) continue;
-        const lines = (code.textContent || '').split('\n').length;
+        const lines = countLinesFast(code.textContent || '');
         if (lines < MIN_FOLD_LINES) continue;
         pre.dataset.agyWbCode = '1';
         const bar = document.createElement('div');
@@ -249,8 +261,34 @@
         if (disposed) return;
         enhanceCodeBlocks();
         ensureOutlineButton();
-        syncIframeThemeVars();
+        if (pendingIframeSync) {
+          pendingIframeSync = false;
+          syncIframeThemeVars();
+        }
       }, 220);
+    }
+
+    function onMutations(mutations) {
+      if (disposed) return;
+      let relevant = false;
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        const t = m.target;
+        if (t && t.nodeType === 1 && typeof t.closest === 'function' && t.closest(IGNORED_MUTATION_SEL)) {
+          continue;
+        }
+        relevant = true;
+        if (!pendingIframeSync && m.addedNodes && m.addedNodes.length > 0) {
+          for (let j = 0; j < m.addedNodes.length; j++) {
+            const n = m.addedNodes[j];
+            if (n && n.nodeType === 1 && (n.tagName === 'IFRAME' || (typeof n.querySelector === 'function' && n.querySelector('iframe')))) {
+              pendingIframeSync = true;
+              break;
+            }
+          }
+        }
+      }
+      if (relevant) scheduleScan();
     }
 
     function applyConfig(next) {
@@ -260,6 +298,7 @@
         else dispose();
         return;
       }
+      pendingIframeSync = true;
       scheduleScan();
     }
 
@@ -285,7 +324,7 @@
     document.addEventListener('click', (ev) => {
       if (outlinePop && !outlinePop.contains(ev.target) && ev.target !== outlineBtn) closeOutline();
     }, { signal: ac.signal });
-    mo = new MutationObserver(scheduleScan);
+    mo = new MutationObserver(onMutations);
     mo.observe(document.body, { childList: true, subtree: true });
     scheduleScan();
 

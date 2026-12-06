@@ -372,6 +372,7 @@
     let disposed = false;
     let stageEl = null;
     let anchorEl = null;
+    let anchorRo = null;
     let fxCanvas = null;
     let fxCtx = null;
     let habitatWrap = null;
@@ -714,24 +715,26 @@
         ent.canvas.height = ch;
         ent.canvas.style.width = cw + 'px';
         ent.canvas.style.height = ch + 'px';
+        ent.lastFrameKey = '';
       }
-      const ctx = ent.ctx;
-      ctx.clearRect(0, 0, cw, ch);
-
       const ox = CANVAS_PAD_X;
       const oy = CANVAS_PAD_TOP;
       const pal = PALETTES[ent.kind] || PALETTES.clawd;
       const useChroma = ent.kind === 'cat' && chromaEnabled;
 
-      ctx.save();
-      if (ent.facing < 0) {
-        ctx.translate(cw, 0);
-        ctx.scale(-1, 1);
-      }
-
       if (ent.isMini) {
-        const spr = MINIS[ent.kind] || MINIS.cowboy;
         const bob = ent.walking && (tickIdx % 2 === 1) ? -1 : 0;
+        const miniKey = `m|${ent.kind}|${px}|${ent.facing}|${bob}`;
+        if (ent.lastFrameKey === miniKey) return;
+        ent.lastFrameKey = miniKey;
+        const ctx = ent.ctx;
+        ctx.clearRect(0, 0, cw, ch);
+        ctx.save();
+        if (ent.facing < 0) {
+          ctx.translate(cw, 0);
+          ctx.scale(-1, 1);
+        }
+        const spr = MINIS[ent.kind] || MINIS.cowboy;
         drawGrid(ctx, ['..hhhhhhhhhh..'], ox + 1, oy + 10, px, pal, false);
         drawGrid(ctx, spr, ox + 1, oy + 2 + bob, px, pal, false);
         ctx.restore();
@@ -744,28 +747,10 @@
       const breathDy = (!isDoze && (tickIdx % 16) >= 12) ? 1 : 0;
       const nodDy = now < ent.nodUntil ? 1 : 0;
       const bodyOy = oy + (isDoze ? 2 : 0) + breathDy + nodDy;
+      const hasShadow = !ent.stackedOn && ent.y > -4 ? 1 : 0;
+      const tailPhase = sp.tailUp ? (isDoze && sp.tailCurl ? 2 : ((tickIdx % 6) < 3 ? 0 : 1)) : -1;
+      const earPhase = sp.earsStand ? (isDoze && sp.earsFlat ? 2 : ((tickIdx % 24) === 0 && sp.earsTwitch ? 1 : 0)) : -1;
 
-      // Soft ground shadow when not stacked
-      if (!ent.stackedOn && ent.y > -4) {
-        drawGrid(ctx, ['..hhhhhhhhhhhh..'], ox, oy + 10, px, pal, false);
-      }
-
-      // Tail behind body
-      if (sp.tailUp) {
-        const tail = isDoze && sp.tailCurl ? sp.tailCurl : ((tickIdx % 6) < 3 ? sp.tailUp : sp.tailSway);
-        drawGrid(ctx, tail.rows, ox + tail.ox, bodyOy + tail.oy, px, pal, useChroma);
-      }
-
-      // Ears above body
-      if (sp.earsStand) {
-        const ears = isDoze && sp.earsFlat ? sp.earsFlat : ((tickIdx % 24) === 0 && sp.earsTwitch ? sp.earsTwitch : sp.earsStand);
-        drawGrid(ctx, ears.rows, ox + ears.ox, bodyOy + ears.oy, px, pal, useChroma);
-      }
-
-      // Main body
-      drawGrid(ctx, isDoze ? sp.loaf : sp.body, ox, bodyOy, px, pal, useChroma);
-
-      // Eyes
       let eyeKey = 'open';
       if (isDoze) eyeKey = 'loafShut';
       else if (ent.pose === 'happy' || ent.pose === 'cheer') eyeKey = 'happy';
@@ -773,6 +758,48 @@
       else if ((tickIdx + ent.blinkOffset) % 34 === 0) eyeKey = 'blink';
       else if (ent.eyeGlance < 0) eyeKey = 'openL';
       else if (ent.eyeGlance > 0) eyeKey = 'openR';
+
+      const legPhase = isDoze ? -1 : (ent.dragging ? 3 : ent.ballistic ? 2 : ent.walking ? (tickIdx % 2) : 4);
+      const alt2 = tickIdx % 2;
+      const dragonVfx = (!isDoze && ent.kind === 'dragon' && (isStream || ent.pose === 'fire' || tickIdx % 48 === 0)) ? (1 + alt2) : 0;
+      const whaleVfx = (!isDoze && ent.kind === 'whale' && (isStream || ent.pose === 'happy' || tickIdx % 42 < 4)) ? (1 + alt2) : 0;
+      const activeSym = isDoze ? (tickIdx % 4 < 2 ? 'z1' : 'z2') : ((ent.sym && now < ent.symUntil && SYMS[ent.sym]) ? ent.sym : '');
+      const propPhase = (ent.pose === 'cheer' || isStream || ent.pose === 'fire' || ent.pose === 'siren') ? alt2 : 0;
+      const chromaSnap = useChroma ? Math.round(chromaPhase * 64) : -1;
+
+      const frameKey = `${ent.kind}|${px}|${ent.facing}|${isDoze ? 1 : 0}|${ent.pose}|${bodyOy}|${hasShadow}|${tailPhase}|${earPhase}|${eyeKey}|${legPhase}|${propPhase}|${dragonVfx}|${whaleVfx}|${activeSym}|${chromaSnap}`;
+      if (ent.lastFrameKey === frameKey) return;
+      ent.lastFrameKey = frameKey;
+
+      const ctx = ent.ctx;
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.save();
+      if (ent.facing < 0) {
+        ctx.translate(cw, 0);
+        ctx.scale(-1, 1);
+      }
+
+      // Soft ground shadow when not stacked
+      if (hasShadow) {
+        drawGrid(ctx, ['..hhhhhhhhhhhh..'], ox, oy + 10, px, pal, false);
+      }
+
+      // Tail behind body
+      if (sp.tailUp) {
+        const tail = tailPhase === 2 ? sp.tailCurl : (tailPhase === 0 ? sp.tailUp : sp.tailSway);
+        drawGrid(ctx, tail.rows, ox + tail.ox, bodyOy + tail.oy, px, pal, useChroma);
+      }
+
+      // Ears above body
+      if (sp.earsStand) {
+        const ears = earPhase === 2 ? sp.earsFlat : (earPhase === 1 ? sp.earsTwitch : sp.earsStand);
+        drawGrid(ctx, ears.rows, ox + ears.ox, bodyOy + ears.oy, px, pal, useChroma);
+      }
+
+      // Main body
+      drawGrid(ctx, isDoze ? sp.loaf : sp.body, ox, bodyOy, px, pal, useChroma);
+
+      // Eyes
       const eye = EYES[eyeKey] || EYES.open;
       drawGrid(ctx, eye.rows, ox + eye.ox, bodyOy + eye.oy, px, pal, false);
 
@@ -780,7 +807,7 @@
       if (!isDoze) {
         const legs = ent.dragging ? sp.legsDangle
           : ent.ballistic ? sp.legsTuck
-          : ent.walking ? (tickIdx % 2 === 0 ? sp.legsWalkA : sp.legsWalkB)
+          : ent.walking ? (alt2 === 0 ? sp.legsWalkA : sp.legsWalkB)
           : sp.legsStand;
         drawGrid(ctx, legs, ox, oy + 8, px, pal, useChroma);
       }
@@ -788,37 +815,34 @@
       // Action props
       if (ent.pose === 'cheer' && sp.clawUp) {
         drawGrid(ctx, sp.clawUp.rows, ox + sp.clawUp.ox, bodyOy + sp.clawUp.oy, px, pal, useChroma);
-        const st = tickIdx % 2 === 0 ? SYMS.cheer0 : SYMS.cheer1;
+        const st = alt2 === 0 ? SYMS.cheer0 : SYMS.cheer1;
         drawGrid(ctx, st.rows, ox + st.ox, bodyOy + st.oy, px, pal, false);
       } else if (isStream && sp.clawWriteA) {
-        const wr = tickIdx % 2 === 0 ? sp.clawWriteA : sp.clawWriteB;
+        const wr = alt2 === 0 ? sp.clawWriteA : sp.clawWriteB;
         drawGrid(ctx, wr.rows, ox + wr.ox, bodyOy + wr.oy, px, pal, false);
       }
 
       // Species signature VFX (dragon flame / whale spout)
-      if (!isDoze && ent.kind === 'dragon' && (isStream || ent.pose === 'fire' || tickIdx % 48 === 0)) {
-        const fl = tickIdx % 2 === 0 ? SYMS.flame0 : SYMS.flame1;
+      if (dragonVfx) {
+        const fl = alt2 === 0 ? SYMS.flame0 : SYMS.flame1;
         drawGrid(ctx, fl.rows, ox + fl.ox, bodyOy + fl.oy, px, pal, false);
       }
-      if (!isDoze && ent.kind === 'whale' && (isStream || ent.pose === 'happy' || tickIdx % 42 < 4)) {
-        const spOut = tickIdx % 2 === 0 ? SYMS.spout0 : SYMS.spout1;
+      if (whaleVfx) {
+        const spOut = alt2 === 0 ? SYMS.spout0 : SYMS.spout1;
         drawGrid(ctx, spOut.rows, ox + spOut.ox, bodyOy + spOut.oy, px, pal, false);
       }
       if (ent.pose === 'fire') {
-        const fr = tickIdx % 2 === 0 ? SYMS.fire0 : SYMS.fire1;
+        const fr = alt2 === 0 ? SYMS.fire0 : SYMS.fire1;
         drawGrid(ctx, fr.rows, ox + fr.ox, bodyOy + fr.oy, px, pal, false);
       }
       if (ent.pose === 'siren') {
-        const sr = tickIdx % 2 === 0 ? SYMS.siren0 : SYMS.siren1;
+        const sr = alt2 === 0 ? SYMS.siren0 : SYMS.siren1;
         drawGrid(ctx, sr.rows, ox + sr.ox, bodyOy + sr.oy, px, pal, false);
       }
 
       // Emote symbol above head
-      if (isDoze) {
-        const zSym = tickIdx % 4 < 2 ? SYMS.z1 : SYMS.z2;
-        drawGrid(ctx, zSym.rows, ox + zSym.ox, bodyOy + zSym.oy, px, pal, false);
-      } else if (ent.sym && now < ent.symUntil && SYMS[ent.sym]) {
-        const sm = SYMS[ent.sym];
+      if (activeSym && SYMS[activeSym]) {
+        const sm = SYMS[activeSym];
         drawGrid(ctx, sm.rows, ox + sm.ox, bodyOy + sm.oy, px, pal, false);
       }
 
@@ -832,8 +856,16 @@
       const drawX = ent.x - CANVAS_PAD_X * px;
       const drawY = fy + CANVAS_PAD_BOT * px;
       const rot = ent.rot.toFixed(1);
-      ent.wrap.style.transform = `translate3d(${Math.round(drawX)}px, ${Math.round(drawY)}px, 0) rotate(${rot}deg) scale(${ent.sqW.toFixed(3)}, ${ent.sqH.toFixed(3)})`;
-      ent.wrap.style.zIndex = String(ent.dragging ? 45 : (18 + stackDepthOf(ent) * 3));
+      const nextTransform = `translate3d(${Math.round(drawX)}px, ${Math.round(drawY)}px, 0) rotate(${rot}deg) scale(${ent.sqW.toFixed(3)}, ${ent.sqH.toFixed(3)})`;
+      if (ent.lastTransform !== nextTransform) {
+        ent.lastTransform = nextTransform;
+        ent.wrap.style.transform = nextTransform;
+      }
+      const nextZ = String(ent.dragging ? 45 : (18 + stackDepthOf(ent) * 3));
+      if (ent.lastZIndex !== nextZ) {
+        ent.lastZIndex = nextZ;
+        ent.wrap.style.zIndex = nextZ;
+      }
     }
 
     function renderHabitat() {
@@ -1174,16 +1206,17 @@
     }
 
     function stepAutonomous(now) {
-      if (now - lastActivityAt > DOZE_IDLE_MS && !isHostStreaming()) {
+      const pollHost = (tickIdx % 5) === 0;
+      const streaming = pollHost ? isHostStreaming() : wasStreaming;
+      if (now - lastActivityAt > DOZE_IDLE_MS && !streaming) {
         dozing = true;
       }
       if (chromaEnabled) {
         chromaPhase = (chromaPhase + 0.03) % 1;
       }
 
-      const streaming = isHostStreaming();
-      const err = hasHostError();
-      const camp = detectModelCamp();
+      const err = pollHost ? hasHostError() : wasError;
+      const camp = pollHost ? detectModelCamp() : lastCamp;
       if (camp !== lastCamp) {
         lastCamp = camp;
         const leader = getEntity(camp);
@@ -1342,8 +1375,26 @@
         const pos = getComputedStyle(targetCard).position;
         if (pos === 'static') targetCard.style.position = 'relative';
         targetCard.appendChild(stageEl);
+        if (anchorRo) {
+          try { anchorRo.disconnect(); } catch (e) {}
+          anchorRo = null;
+        }
         anchorEl = targetCard;
         stageW = Math.max(220, targetCard.getBoundingClientRect().width || 540);
+        if (typeof ResizeObserver === 'function') {
+          anchorRo = new ResizeObserver((entries) => {
+            if (disposed || anchorEl !== targetCard) return;
+            const cr = entries && entries[0] && entries[0].contentRect;
+            const w = Math.max(220, (cr ? cr.width : targetCard.getBoundingClientRect().width) || 540);
+            if (Math.abs(w - stageW) > 6) {
+              stageW = w;
+              for (const e of entities) e.x = clampX(e, e.x);
+              renderHabitat();
+              renderAll();
+            }
+          });
+          anchorRo.observe(targetCard);
+        }
         for (const e of entities) e.x = clampX(e, e.x);
         renderHabitat();
         renderAll();
@@ -1373,6 +1424,7 @@
     function ensureMounted() {
       if (disposed) return;
       if (cfg.mascot === 'off') return;
+      if (anchorEl && anchorEl.isConnected && stageEl && stageEl.isConnected && anchorRo) return;
       const card = findPrimaryComposer();
       if (card) mountToComposer(card, false);
     }
@@ -1528,6 +1580,10 @@
       if (tickTimer) { clearInterval(tickTimer); tickTimer = 0; }
       if (syncTimer) { clearInterval(syncTimer); syncTimer = 0; }
       if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
+      if (anchorRo) {
+        try { anchorRo.disconnect(); } catch (e) {}
+        anchorRo = null;
+      }
       try { root.__AGY_MASCOT_HOP__?.dispose?.(); } catch (e) {}
       for (const e of entities) {
         if (e.canvas) { e.canvas.width = 1; e.canvas.height = 1; }

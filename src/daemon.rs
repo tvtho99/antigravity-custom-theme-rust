@@ -10,7 +10,10 @@ use crate::config::{append_log, load_config, parse_config_patch, save_config_mer
 use crate::daemon_control::DaemonLease;
 use crate::media_server::MediaServer;
 use crate::paths::{read_verified_session, AppPaths, VerifiedSession};
-use crate::rpc::{dispatch_rpc, INLINE_DIFF_BINDING, MEDIA_BINDING, PARTITIONS_BINDING};
+use crate::rpc::custom_css::{custom_css_path, load_custom_css};
+use crate::rpc::{
+    dispatch_rpc, ALL_RPC_BINDINGS, CUSTOM_CSS_BINDING, PASTE_BINDING, TRANSCRIPT_BINDING,
+};
 use crate::sys::{register_shutdown_flag, trim_working_set};
 use crate::ws::{WsClient, WsEvent};
 use crate::Result;
@@ -18,17 +21,19 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 const MAX_SESSIONS: usize = 64;
+const MAX_INFLIGHT_RPC: usize = 4;
+const MAX_RPC_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_QUOTA_SYNC_SECONDS: u64 = 60;
 const RETRY_QUOTA_SYNC_SECONDS: u64 = 10;
 const INSTALL_ENGINE: &str = "agySaveThemeConfig";
-const EXTRA_BINDINGS: [&str; 3] = [PARTITIONS_BINDING, INLINE_DIFF_BINDING, MEDIA_BINDING];
+const EXTRA_BINDINGS: [&str; 6] = ALL_RPC_BINDINGS;
 
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
@@ -41,9 +46,11 @@ pub struct DaemonOptions {
 struct Pending {
     reinject: bool,
     sync_channels: bool,
+    sync_custom_css: bool,
     close: bool,
     patch: Map<String, Value>,
     quota: Option<Value>,
+    rpc_responses: Vec<(String, Value)>,
 }
 
 type SessionMap = Arc<Mutex<HashMap<String, Arc<Mutex<Pending>>>>>;
@@ -59,16 +66,26 @@ struct SessionShared {
 }
 
 fn queue_config_patch(sessions: &SessionMap, patch: &Map<String, Value>) {
+    let touched_css = patch.contains_key("customCssEnabled");
     for queue in sessions.lock().unwrap().values() {
         let mut locked = queue.lock().unwrap();
         locked.patch.extend(patch.clone());
         locked.sync_channels = true;
+        if touched_css {
+            locked.sync_custom_css = true;
+        }
     }
 }
 
 fn queue_channel_sync(sessions: &SessionMap) {
     for queue in sessions.lock().unwrap().values() {
         queue.lock().unwrap().sync_channels = true;
+    }
+}
+
+fn queue_custom_css_sync(sessions: &SessionMap) {
+    for queue in sessions.lock().unwrap().values() {
+        queue.lock().unwrap().sync_custom_css = true;
     }
 }
 
@@ -119,7 +136,19 @@ fn quota_hud_enabled(config: &Map<String, Value>) -> bool {
         .get("showQuotaTitlebar")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    sb || tb
+    let halo = config
+        .get("composerQuotaHalo")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let quota_beam = config
+        .get("composerWorkingBeam")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && config
+            .get("composerWorkingBeamPalette")
+            .and_then(Value::as_str)
+            == Some("quota");
+    sb || tb || halo || quota_beam
 }
 
 fn next_quota_due_after_run(
@@ -329,6 +358,32 @@ fn sync_session_channels(
     Ok(())
 }
 
+fn sync_session_custom_css(
+    ws: &mut WsClient,
+    next: &mut u64,
+    context: &ExecutionContext,
+    paths: &AppPaths,
+) -> Result<()> {
+    let config = load_config(&paths.config_json).unwrap_or_default();
+    let enabled = config
+        .get("customCssEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let css = if enabled {
+        load_custom_css(paths).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let _ = call(
+        ws,
+        next,
+        context,
+        "return window.__AGY_APPLY_CUSTOM_CSS__?.(value) ?? false;",
+        Value::String(css),
+    );
+    Ok(())
+}
+
 fn spawn_session(page: CdpTarget, session: Arc<VerifiedSession>, shared: Arc<SessionShared>) {
     let pending = Arc::new(Mutex::new(Pending::default()));
     let mut map = shared.sessions.lock().unwrap();
@@ -368,11 +423,12 @@ fn spawn_session(page: CdpTarget, session: Arc<VerifiedSession>, shared: Arc<Ses
 fn run_session_loop(
     page: &CdpTarget,
     session: &VerifiedSession,
-    pending: &Mutex<Pending>,
+    pending: &Arc<Mutex<Pending>>,
     shared: &SessionShared,
 ) -> Result<()> {
     let paths = &shared.paths;
     let echo = shared.echo;
+    let rpc_in_flight = Arc::new(AtomicUsize::new(0));
     let mut ws = connect_ws_checked(
         &page.web_socket_debugger_url,
         session.port,
@@ -391,9 +447,11 @@ fn run_session_loop(
     let mut ready = false;
     let mut reinject = true;
     let mut sync_channels = false;
+    let mut sync_custom_css = false;
     let mut mounted_channels: HashMap<ChannelId, String> = HashMap::new();
     let mut config_patch = Map::new();
     let mut quota_patch = shared.latest_quota.lock().unwrap().clone();
+    let mut rpc_responses: Vec<(String, Value)> = Vec::new();
 
     loop {
         let changes = std::mem::take(&mut *pending.lock().unwrap());
@@ -423,7 +481,9 @@ fn run_session_loop(
         }
         reinject |= changes.reinject;
         sync_channels |= changes.sync_channels;
+        sync_custom_css |= changes.sync_custom_css;
         config_patch.extend(changes.patch);
+        rpc_responses.extend(changes.rpc_responses);
         if let Some(quota) = changes.quota {
             quota_patch = Some(quota);
         }
@@ -458,6 +518,9 @@ fn run_session_loop(
                 && paths.payload_js.is_file()
             {
                 mounted_channels.clear();
+                ready = false;
+                sync_channels = false;
+                sync_custom_css = false;
                 match compile_theme(&mut ws, &mut next, context, paths) {
                     Ok(id) => compilation = Some(id),
                     Err(_) => append_log(
@@ -488,7 +551,28 @@ fn run_session_loop(
                     &mut mounted_channels,
                 );
             }
+            if ready && sync_custom_css {
+                sync_custom_css = false;
+                let _ = sync_session_custom_css(&mut ws, &mut next, context, paths);
+            }
             if ready {
+                for (req_id, resp) in rpc_responses.drain(..) {
+                    let safe_resp = if serde_json::to_string(&resp)
+                        .map_or(usize::MAX, |s| s.len())
+                        > MAX_RPC_RESPONSE_BYTES
+                    {
+                        json!({ "ok": false, "error": "response_too_large" })
+                    } else {
+                        resp
+                    };
+                    let _ = call(
+                        &mut ws,
+                        &mut next,
+                        context,
+                        "return window.__AGY_RPC_RESOLVE__?.(value.reqId, value.response) ?? false;",
+                        json!({ "reqId": req_id, "response": safe_resp }),
+                    );
+                }
                 if let Some(quota) = quota_patch.take() {
                     call(
                         &mut ws,
@@ -577,6 +661,7 @@ fn run_session_loop(
                         injection = None;
                         if ready {
                             sync_channels = true;
+                            sync_custom_css = true;
                             if quota_patch.is_none() {
                                 quota_patch = shared.latest_quota.lock().unwrap().clone();
                             }
@@ -604,7 +689,9 @@ fn run_session_loop(
                         injection = None;
                         ready = false;
                         sync_channels = false;
+                        sync_custom_css = false;
                         mounted_channels.clear();
+                        rpc_responses.clear();
                         quota_patch = shared.latest_quota.lock().unwrap().clone();
                     }
                     Some("Runtime.executionContextDestroyed") => {
@@ -617,7 +704,9 @@ fn run_session_loop(
                             injection = None;
                             ready = false;
                             sync_channels = false;
+                            sync_custom_css = false;
                             mounted_channels.clear();
+                            rpc_responses.clear();
                             quota_patch = shared.latest_quota.lock().unwrap().clone();
                         }
                     }
@@ -666,15 +755,79 @@ fn run_session_loop(
                         let Some(ctx) = context.as_ref() else {
                             continue;
                         };
+                        if bname == TRANSCRIPT_BINDING || bname == PASTE_BINDING {
+                            let req_id_opt = serde_json::from_str::<Value>(raw)
+                                .ok()
+                                .and_then(|v| v.get("reqId").and_then(Value::as_str).map(str::to_owned))
+                                .filter(|id| !id.is_empty() && id.len() <= 64);
+                            let Some(req_id) = req_id_opt else {
+                                continue;
+                            };
+                            let prev = rpc_in_flight.fetch_add(1, Ordering::AcqRel);
+                            if prev >= MAX_INFLIGHT_RPC {
+                                rpc_in_flight.fetch_sub(1, Ordering::AcqRel);
+                                let _ = call(
+                                    &mut ws,
+                                    &mut next,
+                                    ctx,
+                                    "return window.__AGY_RPC_RESOLVE__?.(value.reqId, value.response) ?? false;",
+                                    json!({ "reqId": req_id, "response": { "ok": false, "error": "rpc_busy" } }),
+                                );
+                                continue;
+                            }
+                            let bname_owned = bname.to_string();
+                            let raw_owned = raw.to_string();
+                            let paths_owned = Arc::clone(paths);
+                            let pending_owned = Arc::clone(pending);
+                            let inflight_owned = Arc::clone(&rpc_in_flight);
+                            let spawned = thread::Builder::new()
+                                .name("agy-rpc".into())
+                                .spawn(move || {
+                                    if let Some(pair) = dispatch_rpc(
+                                        &bname_owned,
+                                        &raw_owned,
+                                        &paths_owned,
+                                        &mut |_| json!({ "ok": false, "error": "unsupported" }),
+                                    ) {
+                                        pending_owned.lock().unwrap().rpc_responses.push(pair);
+                                    }
+                                    inflight_owned.fetch_sub(1, Ordering::AcqRel);
+                                });
+                            if spawned.is_err() {
+                                rpc_in_flight.fetch_sub(1, Ordering::AcqRel);
+                                let _ = call(
+                                    &mut ws,
+                                    &mut next,
+                                    ctx,
+                                    "return window.__AGY_RPC_RESOLVE__?.(value.reqId, value.response) ?? false;",
+                                    json!({ "reqId": req_id, "response": { "ok": false, "error": "rpc_spawn_failed" } }),
+                                );
+                            }
+                            continue;
+                        }
                         if let Some((req_id, resp)) = dispatch_rpc(bname, raw, paths, &mut |req| {
                             handle_media_rpc(shared, req)
                         }) {
+                            if bname == CUSTOM_CSS_BINDING
+                                && resp.get("ok").and_then(Value::as_bool) == Some(true)
+                                && resp.get("bytes").is_some()
+                            {
+                                queue_custom_css_sync(&shared.sessions);
+                            }
+                            let safe_resp = if serde_json::to_string(&resp)
+                                .map_or(usize::MAX, |s| s.len())
+                                > MAX_RPC_RESPONSE_BYTES
+                            {
+                                json!({ "ok": false, "error": "response_too_large" })
+                            } else {
+                                resp
+                            };
                             let _ = call(
                                 &mut ws,
                                 &mut next,
                                 ctx,
                                 "return window.__AGY_RPC_RESOLVE__?.(value.reqId, value.response) ?? false;",
-                                json!({ "reqId": req_id, "response": resp }),
+                                json!({ "reqId": req_id, "response": safe_resp }),
                             );
                         }
                     }
@@ -738,6 +891,8 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
     let mut last_engine_stamp = file_stamp(&paths.engine_js);
     let mut last_src_channels_stamp = dir_stamp(&paths.engine_channels_dir);
     let mut last_dist_channels_stamp = dir_stamp(&paths.dist_channels_dir);
+    let custom_css_file = custom_css_path(&paths);
+    let mut last_custom_css_stamp = file_stamp(&custom_css_file);
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     let mut last_config_stamp = file_stamp(&paths.config_json);
     let initial_config = load_config(&paths.config_json).unwrap_or_default();
@@ -814,6 +969,13 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
             thread::sleep(Duration::from_millis(100));
             last_dist_channels_stamp = dir_stamp(&paths.dist_channels_dir);
             queue_channel_sync(&sessions);
+        }
+
+        // Zero-overhead hot-reload for user custom.css when edited externally.
+        let cur_custom_css = file_stamp(&custom_css_file);
+        if cur_custom_css != last_custom_css_stamp {
+            last_custom_css_stamp = cur_custom_css;
+            queue_custom_css_sync(&sessions);
         }
 
         // Reap finished background quota worker immediately so live windows update within <=150ms.
@@ -913,6 +1075,7 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                 quota_enabled = new_enabled;
                 quota_interval = new_interval;
                 queue_channel_sync(&sessions);
+                queue_custom_css_sync(&sessions);
             }
         }
 
@@ -1101,6 +1264,16 @@ mod tests {
         ));
         assert!(!quota_hud_enabled(
             json!({"showQuotaSidebar": false, "showQuotaTitlebar": false})
+                .as_object()
+                .unwrap()
+        ));
+        assert!(quota_hud_enabled(
+            json!({"showQuotaSidebar": false, "showQuotaTitlebar": false, "composerQuotaHalo": true})
+                .as_object()
+                .unwrap()
+        ));
+        assert!(quota_hud_enabled(
+            json!({"showQuotaSidebar": false, "showQuotaTitlebar": false, "composerWorkingBeam": true, "composerWorkingBeamPalette": "quota"})
                 .as_object()
                 .unwrap()
         ));

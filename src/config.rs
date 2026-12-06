@@ -36,7 +36,26 @@ fn is_boolean_field(key: &str) -> bool {
             | "effortMemory"
             | "videoWallpaper"
             | "contextVial"
+            | "customCssEnabled"
+            | "compactChat"
+            | "userBubbleTint"
+            | "composerWorkingBeam"
+            | "composerQuotaHalo"
+            | "sidebarRunningBeam"
+            | "taskbarBadge"
+            | "keepTurnOutline"
+            | "pinOverview"
+            | "sshCommandPaste"
+            | "pasteCollapse"
+            | "largeFileDrop"
+            | "transcriptSearch"
+            | "markdownExport"
     )
+}
+
+fn is_hex_color(raw: &str) -> bool {
+    let bytes = raw.trim().as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
 /// Validates and canonicalizes a Pixel Companions roster spec:
@@ -245,6 +264,30 @@ fn validate_fields(fields: &Map<String, Value>, legacy: bool) -> Result<()> {
             "cornerStyle" => matches!(value.as_str(), Some("sharp" | "balanced" | "soft")),
             "videoWallpaperPath" => value.as_str().is_some_and(is_safe_local_video_path),
             "convOverlay" => matches!(value.as_u64(), Some(0..=100)),
+            "fontWeight" => matches!(value.as_u64(), Some(0 | 300 | 400 | 500 | 600 | 700)),
+            "userBubblePreset" => matches!(
+                value.as_str(),
+                Some("accent" | "slate" | "ocean" | "sage" | "sand" | "plum" | "custom")
+            ),
+            "userBubbleColor" => value.as_str().is_some_and(is_hex_color),
+            "userBubbleStrength" => matches!(value.as_u64(), Some(10..=100)),
+            "composerWorkingBeamPalette" => matches!(
+                value.as_str(),
+                Some("gemini" | "aurora" | "colorful" | "neon" | "accent" | "quota")
+            ),
+            "composerWorkingBeamSpeed" => matches!(value.as_u64(), Some(25..=200)),
+            "composerQuotaHaloWindow" => {
+                matches!(value.as_str(), Some("auto" | "5h" | "weekly"))
+            }
+            "composerQuotaHaloTone" => matches!(value.as_str(), Some("semantic" | "monochrome")),
+            "sidebarRunningBeamStyle" => matches!(
+                value.as_str(),
+                Some("sweep" | "pulse-inner" | "pulse-outside")
+            ),
+            "sidebarProjectLimit" => {
+                matches!(value.as_i64(), Some(-1 | 0 | 1 | 2 | 3 | 4 | 5 | 10))
+            }
+            "pasteCollapseThreshold" => matches!(value.as_u64(), Some(200..=100_000)),
             "customWp" | "userAvatar" | "agentAvatar" => value.as_str().is_some_and(|image| {
                 image.is_empty()
                     || (key != "customWp" && image == "none")
@@ -283,8 +326,16 @@ fn parse_map(raw: &str, legacy: bool) -> Result<Map<String, Value>> {
                     | "quotaSyncSeconds"
                     | "mascotScale"
                     | "convOverlay"
+                    | "fontWeight"
+                    | "userBubbleStrength"
+                    | "composerWorkingBeamSpeed"
+                    | "pasteCollapseThreshold"
             ) {
                 if let Ok(number) = text.parse::<u64>() {
+                    *value = Value::from(number);
+                }
+            } else if key == "sidebarProjectLimit" {
+                if let Ok(number) = text.parse::<i64>() {
                     *value = Value::from(number);
                 }
             } else if is_boolean_field(key) {
@@ -387,7 +438,7 @@ pub(crate) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 

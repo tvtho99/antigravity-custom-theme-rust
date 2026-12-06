@@ -59,6 +59,13 @@
     // FastDOM measure -> mutate separated caret update
     function scheduleCaretUpdate(isTyping) {
       if (disposed || !caretEnabled) return;
+      const activeNow = document.activeElement;
+      if (!activeNow || !activeNow.isContentEditable) {
+        if (caretEl && caretEl.getAttribute('data-vis') !== '0') {
+          caretEl.setAttribute('data-vis', '0');
+        }
+        return;
+      }
       if (isTyping && caretEl) {
         caretEl.setAttribute('data-typing', '1');
         clearTimeout(typingTimer);
@@ -143,7 +150,12 @@
       const now = performance.now();
       let added = false;
       for (const m of mutations) {
-        if (m.type !== 'childList') continue;
+        if (m.type !== 'childList' || !m.addedNodes || !m.addedNodes.length) continue;
+        const targetEl = m.target && m.target.nodeType === 1 ? m.target : null;
+        if (targetEl && typeof targetEl.closest === 'function') {
+          if (!targetEl.closest('[data-testid="conversation-view"]')) continue;
+          if (targetEl.closest('pre, code, [data-side-panel-body="true"], [data-testid="user-message-bubble"]')) continue;
+        }
         for (const node of m.addedNodes) {
           if (node.nodeType !== 3 || !node.data || !node.data.trim()) continue;
           const parent = node.parentElement;
