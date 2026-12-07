@@ -33,6 +33,7 @@
     let outlineBtn = null;
     let outlinePop = null;
     let mo = null;
+    let unsubBus = null;
     const ac = new AbortController();
     const IGNORED_MUTATION_SEL = '[data-side-panel-body="true"], [data-agy-owned="1"], .monaco-editor, .xterm, #agy-quota-sidebar-card, #agy-quota-titlebar-pill, #agy-quota-popover';
 
@@ -307,6 +308,7 @@
       disposed = true;
       ac.abort();
       if (scanTimer) { clearTimeout(scanTimer); scanTimer = 0; }
+      if (unsubBus) { try { unsubBus(); } catch (e) {} unsubBus = null; }
       if (mo) { mo.disconnect(); mo = null; }
       closeOutline();
       if (outlineBtn) { outlineBtn.remove(); outlineBtn = null; }
@@ -324,8 +326,13 @@
     document.addEventListener('click', (ev) => {
       if (outlinePop && !outlinePop.contains(ev.target) && ev.target !== outlineBtn) closeOutline();
     }, { signal: ac.signal });
-    mo = new MutationObserver(onMutations);
-    mo.observe(document.body, { childList: true, subtree: true });
+    const bus = root.__AGY_DOM_BUS__;
+    if (bus && typeof bus.subscribe === 'function') {
+      unsubBus = bus.subscribe('workbench', onMutations, { priority: 'low', throttleMs: 140, ignoreEditor: true, ignoreSidePanel: true });
+    } else if (typeof MutationObserver !== 'undefined' && document.body) {
+      mo = new MutationObserver(onMutations);
+      mo.observe(document.body, { childList: true, subtree: true });
+    }
     scheduleScan();
 
     return { applyConfig, dispose };

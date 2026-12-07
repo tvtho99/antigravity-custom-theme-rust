@@ -46,8 +46,12 @@
       keepTurnOutline: true,
       pinOverview: false,
       sidebarProjectLimit: 0,
+      strictInputFocus: false,
       themePrimary: '#e08e55'
     };
+    const COMPOSER_INPUT_SEL = '[data-testid="agent-input-box"] [contenteditable="true"], .surface-composer-card [contenteditable="true"], [data-testid="composer-editor"] [contenteditable="true"]';
+    const COMPOSER_BOX_SEL = '[data-testid="agent-input-box"], .surface-composer-card, [data-testid="composer-editor"], .agy-composer';
+    let userFocusIntentUntil = 0;
     let unreadCount = 0;
     let badgeApplied = false;
     let wasRunning = false;
@@ -226,6 +230,7 @@
         || cfg.compactChat
         || cfg.userBubbleTint
         || cfg.pinOverview
+        || cfg.strictInputFocus
         || (Number(cfg.sidebarProjectLimit) || 0) !== 0
       );
       if (!anyActive) {
@@ -290,6 +295,26 @@
         syncTitleBadge();
       }
     }, { signal: ac.signal });
+
+    // Strict Input Focus Guard: block programmatic .focus() theft back into chat composer
+    const markUserFocusIntent = (ev) => {
+      if (!cfg.strictInputFocus) return;
+      const t = ev.target && ev.target.nodeType === 1 ? ev.target : null;
+      if (t?.closest?.(COMPOSER_BOX_SEL)) userFocusIntentUntil = Date.now() + 500;
+    };
+    document.addEventListener('pointerdown', markUserFocusIntent, { capture: true, passive: true, signal: ac.signal });
+    document.addEventListener('touchstart', markUserFocusIntent, { capture: true, passive: true, signal: ac.signal });
+    document.addEventListener('keydown', (ev) => {
+      if (!cfg.strictInputFocus) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) userFocusIntentUntil = Date.now() + 450;
+    }, { capture: true, signal: ac.signal });
+    document.addEventListener('focusin', (ev) => {
+      if (disposed || !cfg.strictInputFocus) return;
+      const t = ev.target && ev.target.nodeType === 1 ? ev.target : null;
+      if (!t || !t.matches?.(COMPOSER_INPUT_SEL)) return;
+      if (Date.now() <= userFocusIntentUntil) return;
+      try { t.blur(); } catch (e) {}
+    }, { capture: true, signal: ac.signal });
 
     applyHtmlFlags();
     pollTimer = setInterval(tick, 1000);

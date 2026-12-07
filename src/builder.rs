@@ -316,6 +316,21 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
         resolved_themes.insert(name.clone(), Value::Object(copied));
     }
 
+    let engine_dir = opts
+        .engine_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut prelude = String::new();
+    for rel in ["dom_bus.js", "host_selectors.js"] {
+        let p = engine_dir.join(rel);
+        if p.is_file() {
+            let src = String::from_utf8(read_bounded_file(&p, 256 * 1024)?)?;
+            prelude.push_str(&src);
+            prelude.push('\n');
+        }
+    }
+
     let engine_src = String::from_utf8(read_bounded_file(&opts.engine_path, 1024 * 1024)?)?;
     let matches = engine_src.matches(PLACEHOLDER).count();
     if matches != 1 {
@@ -327,7 +342,14 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
     }
 
     let themes_json = serde_json::to_string(&Value::Object(resolved_themes))?;
-    let compiled = engine_src.replacen(PLACEHOLDER, &themes_json, 1);
+    let core_compiled = engine_src.replacen(PLACEHOLDER, &themes_json, 1);
+    let compiled = if prelude.is_empty() {
+        core_compiled
+    } else {
+        format!(
+            "if (window.electronNative || document.querySelector('.agy-shell')) {{\n{prelude}}}\n{core_compiled}"
+        )
+    };
     let size_bytes = compiled.len();
     if size_bytes > MAX_PAYLOAD_BYTES {
         return Err("Compiled theme payload exceeds 24 MiB".into());

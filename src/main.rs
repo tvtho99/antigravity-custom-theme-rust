@@ -1,5 +1,5 @@
 use agy_theme::builder::{build_payload, list_themes, BuildOptions, DEFAULT_MAX_DIM};
-use agy_theme::cdp::verify_live_at;
+use agy_theme::cdp::{probe_live_at, verify_live_at};
 use agy_theme::channels::{read_compiled_channel, ChannelId};
 use agy_theme::config::read_config;
 use agy_theme::daemon::{run as run_daemon, DaemonOptions};
@@ -40,6 +40,7 @@ COMMANDS:
   configure-launcher --app <Antigravity.exe> [--test-user <local-user>] (Windows)
   launch      Open Antigravity and apply themes in a dedicated profile (Windows)
   verify      Live CDP inspection (themeActive, zero live blur, pills, browser hole)
+  probe       Live read-only DOM selector contract & runtime health probe [--json]
   themes      List all configured presets in themes/themes.json
   channels    List all on-demand feature channels, status, and byte budgets
   search      Pure-Rust full-text search across Antigravity transcripts
@@ -257,6 +258,63 @@ fn run_cli() -> Result<ExitCode, String> {
                 outcome.themed_count, outcome.total_count, outcome.port
             );
             Ok(ExitCode::SUCCESS)
+        }
+        "probe" => {
+            let as_json = rest.iter().any(|a| a == "--json");
+            let outcome = probe_live_at(&paths).map_err(|e| e.to_string())?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&outcome.results).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "[probe] Probed {} page(s) on port {} (brokenCritical={}):",
+                    outcome.total_count, outcome.port, outcome.broken_critical
+                );
+                for (i, rep) in outcome.results.iter().enumerate() {
+                    let overall = rep
+                        .pointer("/selectors/overallStatus")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("UNKNOWN");
+                    let primary = rep
+                        .pointer("/selectors/counts/primary")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let fallback = rep
+                        .pointer("/selectors/counts/fallback")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let missing = rep
+                        .pointer("/selectors/counts/missing")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let mos = rep
+                        .pointer("/domBus/activeMutationObservers")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let subs = rep
+                        .pointer("/domBus/subscribers")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    println!(
+                        "  Page {}: {} | status={} (primary={}, fallback={}, missing={}) | domBus(MOs={}, subs={})",
+                        i + 1,
+                        rep["title"].as_str().unwrap_or(""),
+                        overall,
+                        primary,
+                        fallback,
+                        missing,
+                        mos,
+                        subs
+                    );
+                }
+            }
+            Ok(if outcome.broken_critical == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         "themes" => {
             let list = list_themes(&paths.themes_json).map_err(|e| e.to_string())?;

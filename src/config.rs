@@ -45,11 +45,18 @@ fn is_boolean_field(key: &str) -> bool {
             | "taskbarBadge"
             | "keepTurnOutline"
             | "pinOverview"
+            | "strictInputFocus"
             | "sshCommandPaste"
             | "pasteCollapse"
             | "largeFileDrop"
             | "transcriptSearch"
             | "markdownExport"
+            | "telemetryBar"
+            | "telemetryShowTtft"
+            | "hostPerf"
+            | "batterySaver"
+            | "contextGuard"
+            | "composerDrafts"
     )
 }
 
@@ -288,6 +295,13 @@ fn validate_fields(fields: &Map<String, Value>, legacy: bool) -> Result<()> {
                 matches!(value.as_i64(), Some(-1 | 0 | 1 | 2 | 3 | 4 | 5 | 10))
             }
             "pasteCollapseThreshold" => matches!(value.as_u64(), Some(200..=100_000)),
+            "performanceMode" => matches!(
+                value.as_str(),
+                Some("auto" | "performance" | "balanced" | "quality")
+            ),
+            "telemetryQuotaMode" => matches!(value.as_str(), Some("compact" | "both")),
+            "telemetryVialMode" => matches!(value.as_str(), Some("bar" | "vial")),
+            "compactThreshold" => matches!(value.as_u64(), Some(60..=95)),
             "customWp" | "userAvatar" | "agentAvatar" => value.as_str().is_some_and(|image| {
                 image.is_empty()
                     || (key != "customWp" && image == "none")
@@ -330,6 +344,7 @@ fn parse_map(raw: &str, legacy: bool) -> Result<Map<String, Value>> {
                     | "userBubbleStrength"
                     | "composerWorkingBeamSpeed"
                     | "pasteCollapseThreshold"
+                    | "compactThreshold"
             ) {
                 if let Ok(number) = text.parse::<u64>() {
                     *value = Value::from(number);

@@ -1292,3 +1292,852 @@ test('workbench and effort_slider ignore virtualized diff row mutations inside [
     ctrl.dispose();
   }
 });
+
+test('dom_bus consolidates multiple subscribers into 1 MutationObserver and batches measure before mutate', async () => {
+  const domBus = require(path.join(__dirname, '..', 'engine', 'dom_bus.js'));
+  const stats = domBus.getStats();
+  assert.equal(typeof domBus.subscribe, 'function');
+  assert.equal(typeof domBus.measure, 'function');
+  assert.equal(typeof domBus.mutate, 'function');
+  assert.equal(stats.perfMode, 'balanced');
+
+  const capsPerf = domBus.setPerformanceMode('performance', { explicit: true });
+  assert.equal(capsPerf.maxFps, 60);
+  assert.equal(capsPerf.disableHeavyBlur, true);
+  const capsBal = domBus.setPerformanceMode('balanced', { explicit: true });
+  assert.equal(capsBal.maxFps, 180);
+  assert.equal(capsBal.disableHeavyBlur, false);
+
+  const order = [];
+  await new Promise((resolve) => {
+    domBus.mutate('w1', () => { order.push('write'); resolve(); });
+    domBus.measure('m1', () => { order.push('read'); });
+  });
+  assert.deepEqual(order, ['read', 'write'], 'FastDOM batcher must flush all measure() reads before mutate() writes');
+});
+
+test('host_selectors evaluates primary, fallback, and critical missing contracts accurately', () => {
+  const hs = require(path.join(__dirname, '..', 'engine', 'host_selectors.js'));
+  const mockDoc = {
+    querySelectorAll(sel) {
+      if (sel.includes('sidebar-split') || sel.includes('model-selector-trigger') || sel.includes('agent-input-box') || sel.includes('conversation-view') || sel.includes('.agy-shell') || sel.includes('main-content-body')) {
+        return [{ tagName: 'DIV' }];
+      }
+      return [];
+    },
+  };
+  const report = hs.evaluateAll(mockDoc);
+  assert.equal(report.counts.brokenCritical, 0);
+  assert.ok(report.counts.primary >= 6);
+});
+
+test('model_fiber_bridge parses effort levels, commits via Fiber, and persists/restores effortMemory', () => {
+  const bridgeSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'model_fiber_bridge.js'), 'utf8');
+  const storage = new Map();
+  const committed = [];
+  const ctxWindow = {};
+  vm.runInNewContext(bridgeSrc, {
+    window: ctxWindow,
+    localStorage: {
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+  });
+  const F = ctxWindow.__AGY_MODEL_FIBER__;
+  assert.ok(F, 'bridge must register __AGY_MODEL_FIBER__');
+
+  const opts = [
+    { label: 'Gemini 4 Neon (Low)', value: 'g4-low' },
+    { label: 'Gemini 4 Neon (Medium)', value: 'g4-med' },
+    { label: 'Gemini 4 Neon (High)', value: 'g4-high' },
+    { label: 'Gemini 4 Neon (XHigh)', value: 'g4-xhigh' },
+  ];
+  const mockEl = {
+    __reactFiber$test: {
+      memoizedProps: {
+        conversationId: '11111111-2222-3333-4444-555555555555',
+        placement: 'composer',
+        value: {
+          effortIndex: new Map(),
+          modelOptions: opts,
+          selectedModel: opts[2],
+          setModelConfigByLabelForConversation(label, cid, keepOpen) {
+            committed.push({ label, cid, keepOpen });
+          },
+        },
+      },
+      return: null,
+    },
+  };
+
+  const ctx = F.readFiberContext(mockEl);
+  assert.ok(ctx);
+  const prof = F.resolveEffortProfile(ctx, ctx.selectedModel, new Map());
+  assert.equal(prof.baseName, 'Gemini 4 Neon');
+  assert.equal(prof.locked, false);
+  assert.deepEqual([...prof.levels.map((l) => l.effort)], ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(prof.currentEffort, 'high');
+
+  // Persist XHigh into memory and verify switching back to family restores XHigh
+  const mem = F.readMemoryStore();
+  mem.models.set('Gemini 4 Neon', 'xhigh');
+  F.writeMemoryStore(mem.models, mem.orch);
+  const reloaded = F.readMemoryStore();
+  const restoredProf = F.resolveEffortProfile(ctx, 'Gemini 4 Neon', reloaded.models);
+  assert.equal(restoredProf.currentEffort, 'xhigh');
+  assert.equal(restoredProf.modelOption.label, 'Gemini 4 Neon (XHigh)');
+
+  assert.equal(F.commitOption(ctx, restoredProf.modelOption, false, true, null), true);
+  assert.deepEqual(committed, [{
+    label: 'Gemini 4 Neon (XHigh)',
+    cid: '11111111-2222-3333-4444-555555555555',
+    keepOpen: true,
+  }]);
+});
+
+test('telemetry_bar responsive 6-tier breakpoints keep tok/s visible at 750px and fold cleanly with hysteresis', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'telemetry_bar.js'), 'utf8');
+  let factory = null;
+  vm.runInNewContext(src, {
+    window: {
+      __AGY_CHANNELS__: { register(id, f) { if (id === 'telemetryBar') factory = f; } },
+      addEventListener() {},
+      dispatchEvent() {},
+    },
+    document: {
+      hidden: false,
+      body: {},
+      documentElement: { setAttribute() {}, removeAttribute() {} },
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    localStorage: { getItem: () => null },
+    AbortController,
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+  assert.ok(factory);
+  const ctrl = factory();
+  // Desktop 750px must remain Tier 0 (all chips including tok/s visible) in both compact and both modes
+  assert.equal(ctrl._computeTier(750, 'compact', 0).attr, '0');
+  assert.equal(ctrl._computeTier(750, 'both', 0).attr, '0');
+  // Narrowing progressively collapses tiers
+  assert.equal(ctrl._computeTier(600, 'compact', 0).tier, 2);
+  assert.equal(ctrl._computeTier(340, 'compact', 2).tier, 5);
+  // Hysteresis (+12px): 685px coming up from tier 1 stays tier 1 until > 692px
+  assert.equal(ctrl._computeTier(685, 'compact', 1).tier, 1);
+  assert.equal(ctrl._computeTier(700, 'compact', 1).tier, 0);
+  ctrl.dispose();
+});
+
+test('host_perf never emits contain:paint or content-visibility:auto and applies decoding=async non-destructively', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'host_perf.js'), 'utf8');
+  assert.doesNotMatch(src, /contain\s*:\s*[^;]*paint/);
+  assert.doesNotMatch(src, /content-visibility\s*:\s*auto/);
+
+  let factory = null;
+  let injectedStyle = '';
+  const largeImg = {
+    naturalWidth: 1200,
+    naturalHeight: 800,
+    decoding: 'sync',
+    srcset: '',
+    getAttribute: (k) => (k === 'src' ? 'https://local/img.png' : k === 'decoding' ? 'sync' : null),
+    closest: () => null,
+  };
+  const conv = { querySelectorAll: (s) => (s === 'img' ? [largeImg] : []) };
+  vm.runInNewContext(src, {
+    window: {
+      __AGY_CHANNELS__: {
+        register(id, f) { if (id === 'hostPerf') factory = f; },
+        getContext: () => ({ hostPerf: true, performanceMode: 'balanced' }),
+      },
+      addEventListener() {},
+    },
+    document: {
+      hidden: false,
+      hasFocus: () => true,
+      head: { appendChild(el) { injectedStyle = el.textContent; } },
+      body: {},
+      documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute: () => null },
+      getElementById: () => null,
+      createElement: () => ({ setAttribute() {}, style: {}, textContent: '', remove() {} }),
+      querySelector: (s) => (s === '[data-testid="conversation-view"]' ? conv : null),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    AbortController,
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+  const ctrl = factory();
+  ctrl._scan();
+  assert.equal(largeImg.decoding, 'async');
+  assert.match(injectedStyle, /contain:layout style/);
+  ctrl.dispose();
+});
+
+test('core.js normalizes all new telemetry, hostPerf, contextGuard, and draft config fields', () => {
+  const ui = renderer();
+  ui.applyTheme({
+    telemetryBar: true,
+    telemetryQuotaMode: 'both',
+    telemetryShowTtft: true,
+    telemetryVialMode: 'vial',
+    performanceMode: 'quality',
+    hostPerf: true,
+    batterySaver: true,
+    contextGuard: true,
+    compactThreshold: 90,
+    composerDrafts: true,
+    strictInputFocus: true,
+  });
+  const st = ui.getState();
+  assert.equal(st.telemetryQuotaMode, 'both');
+  assert.equal(st.telemetryShowTtft, true);
+  assert.equal(st.telemetryVialMode, 'vial');
+  assert.equal(st.performanceMode, 'quality');
+  assert.equal(st.compactThreshold, 90);
+  assert.equal(st.composerDrafts, true);
+  assert.equal(st.strictInputFocus, true);
+  assert.throws(() => ui.applyTheme({ compactThreshold: 40 }), /compactThreshold/);
+  assert.throws(() => ui.applyTheme({ performanceMode: 'turbo' }), /performanceMode/);
+});
+
+test('effort_slider uses exact obsidian-prism popup styles and mounts no inline composer pill', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'effort_slider.js'), 'utf8');
+  assert.match(src, /\.ces-track\{[^}]*height:28px;border-radius:999px/);
+  assert.match(src, /\.ces-knob\{[^}]*width:28px;height:28px/);
+  assert.doesNotMatch(src, /\.ces-knob\{[^}]*transition\s*:/, '.ces-knob must not CSS-transition left across drag transform handoff');
+  assert.doesNotMatch(src, /\.ces-fill,\.ces-energy,\.ces-stars\{[^}]*transition\s*:\s*width/, 'fill layers must animate via lockstep rAF without CSS width transition');
+  assert.match(src, /\.ces-stars\{/);
+  assert.match(src, /\.ces-claude-canvas\{/);
+  assert.match(src, /data-ces-max="true"/);
+  assert.doesNotMatch(src, /agy-eff-inline/);
+  assert.doesNotMatch(src, /backdrop-filter\s*:\s*blur/i);
+  assert.doesNotMatch(src, /\.innerHTML\s*=/);
+});
+
+test('effort_slider hands off drag without jumping to 0, keeps star phases stable, and preserves deep fiber & orchestrator state', () => {
+  const bridgeSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'model_fiber_bridge.js'), 'utf8');
+  const sliderSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'effort_slider.js'), 'utf8');
+
+  // Deep fiber (> 80 levels) resolves current alternate instead of stale initial fiber
+  const deepWin = {};
+  vm.runInNewContext(bridgeSrc, { window: deepWin, localStorage: { getItem: () => null, setItem() {} } });
+  const F = deepWin.__AGY_MODEL_FIBER__;
+  let staleRoot = { return: null };
+  let cur = staleRoot;
+  for (let i = 0; i < 310; i++) {
+    const next = { return: cur };
+    cur = next;
+  }
+  const activeRoot = { return: null };
+  staleRoot.stateNode = { current: activeRoot };
+  const activeLeaf = { tag: 5, active: true };
+  cur.alternate = activeLeaf;
+  assert.equal(F.getReactFiber({ __reactFiber$deep: cur }), activeLeaf, 'must climb past 80 levels to pick active alternate fiber');
+
+  // Interactive popup slider mount & drag/release handoff verification
+  const makeNode = (tag) => {
+    const attrs = new Map();
+    const classes = new Set();
+    const props = new Map();
+    const listeners = new Map();
+    const rateUpdates = [];
+    const anim = { playbackRate: 1, updatePlaybackRate(r) { rateUpdates.push(r); this.playbackRate = r; } };
+    const style = {
+      display: '',
+      left: '',
+      transform: '',
+      top: '',
+      color: '',
+      opacity: '',
+      fontWeight: '',
+      width: '',
+      height: '',
+      animationDuration: '',
+      animationDelay: '',
+      setProperty(k, v) { props.set(k, String(v)); },
+      getPropertyValue(k) { return props.get(k) || ''; },
+    };
+    const node = {
+      nodeType: 1,
+      tagName: String(tag).toUpperCase(),
+      id: '',
+      parentElement: null,
+      parentNode: null,
+      children: [],
+      isConnected: false,
+      textContent: '',
+      tabIndex: -1,
+      clientWidth: 328,
+      clientHeight: 28,
+      style,
+      _rateUpdates: rateUpdates,
+      _props: props,
+      get className() { return [...classes].join(' '); },
+      set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        contains: (c) => classes.has(c),
+        toggle: (c, f) => { const on = f === undefined ? !classes.has(c) : Boolean(f); on ? classes.add(c) : classes.delete(c); return on; },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(ch) {
+        ch.parentElement = ch.parentNode = node;
+        ch.isConnected = node.isConnected;
+        node.children.push(ch);
+        return ch;
+      },
+      insertBefore(ch, ref) {
+        ch.parentElement = ch.parentNode = node;
+        ch.isConnected = node.isConnected;
+        const i = node.children.indexOf(ref);
+        if (i >= 0) node.children.splice(i, 0, ch);
+        else node.children.push(ch);
+        return ch;
+      },
+      get firstElementChild() { return node.children[0] || null; },
+      get nextSibling() {
+        if (!node.parentNode) return null;
+        const i = node.parentNode.children.indexOf(node);
+        return i >= 0 ? node.parentNode.children[i + 1] || null : null;
+      },
+      remove() {
+        if (node.parentNode) {
+          const i = node.parentNode.children.indexOf(node);
+          if (i >= 0) node.parentNode.children.splice(i, 1);
+          node.parentNode = node.parentElement = null;
+        }
+        node.isConnected = false;
+      },
+      addEventListener(type, fn) {
+        const list = listeners.get(type) || [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      removeEventListener(type, fn) {
+        const list = listeners.get(type);
+        if (!list) return;
+        const i = list.indexOf(fn);
+        if (i >= 0) list.splice(i, 1);
+      },
+      dispatch(type, ev = {}) {
+        const payload = { type, target: node, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {}, ...ev };
+        for (const fn of (listeners.get(type) || []).slice()) fn(payload);
+      },
+      getBoundingClientRect: () => ({ left: 100, top: 200, width: 328.5, height: 28, right: 428.5, bottom: 228 }),
+      getAnimations: () => (style.display === 'none' ? [] : [anim]),
+      contains(target) {
+        if (target === node) return true;
+        return node.children.some((c) => c.contains?.(target));
+      },
+      closest: () => null,
+      querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children) {
+            if (
+              (sel.startsWith('.') && ch.classList.contains(sel.slice(1)))
+              || (sel.includes('model-selector-effort-group') && ch.getAttribute('data-testid') === 'model-selector-effort-group')
+            ) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return out;
+      },
+    };
+    return node;
+  };
+
+  const opts = [
+    { label: 'Gemini 4 Neon (Low)', value: 'g-low' },
+    { label: 'Gemini 4 Neon (Medium)', value: 'g-med' },
+    { label: 'Gemini 4 Neon (High)', value: 'g-high' },
+    { label: 'Gemini 4 Neon (XHigh)', value: 'g-xhigh' },
+    { label: 'Orchestrator', value: 'orch' },
+  ];
+  let selected = opts[3];
+  let orchModel = opts[2].value;
+  const committed = [];
+  const orchCommitted = [];
+  const makeFiber = () => ({
+    memoizedProps: {
+      conversationId: 'conv-1',
+      placement: 'composer',
+      modelOptions: opts,
+      get selectedModel() { return selected; },
+      setSelectedModel(o) { committed.push(o.label); },
+      setIsOpen() {},
+      value: {
+        effortIndex: new Map(),
+        modelOptions: opts,
+        get selectedModel() { return selected; },
+        orchestratorPlanners: opts.slice(0, 4),
+        orchestratorPlannerIndex: new Map(),
+        orchestratorDefaultPlanner: opts[2],
+        orchestratorPick: {
+          get model() { return orchModel; },
+          select(v) { orchCommitted.push(v); },
+        },
+      },
+    },
+    return: null,
+  });
+
+  const body = makeNode('body');
+  body.isConnected = true;
+  const head = makeNode('head');
+  head.isConnected = true;
+  const html = makeNode('html');
+  html.isConnected = true;
+  const trigger = makeNode('button');
+  trigger.setAttribute('data-testid', 'model-selector-trigger');
+  trigger.setAttribute('aria-expanded', 'true');
+  trigger.__reactFiber$t = makeFiber();
+  body.appendChild(trigger);
+
+  const panel = makeNode('div');
+  panel.setAttribute('data-testid', 'model-selector-panel');
+  panel.__reactFiber$p = makeFiber();
+  const listWrap = makeNode('div');
+  const gRow = makeNode('span');
+  gRow.setAttribute('data-testid', 'model-selector-effort-group');
+  gRow.setAttribute('data-model-base', 'Gemini 4 Neon');
+  listWrap.appendChild(gRow);
+  panel.appendChild(listWrap);
+  panel.appendChild(makeNode('div'));
+  let fillAtInsert = '';
+  let valAtInsert = '';
+  const origInsertBefore = panel.insertBefore.bind(panel);
+  panel.insertBefore = (ch, ref) => {
+    fillAtInsert = ch.querySelector('.ces-knob')?.style.getPropertyValue('--ces-fill') || '';
+    valAtInsert = ch.querySelector('.ces-ag-effort-value')?.textContent || '';
+    return origInsertBefore(ch, ref);
+  };
+  body.appendChild(panel);
+
+  let now = 1000;
+  const rafs = [];
+  let factory = null;
+  const mockWin = {
+    __AGY_MODEL_FIBER__: F,
+    __AGY_CHANNELS__: { register(id, fn) { if (id === 'effortSlider') factory = fn; } },
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: () => ({ matches: false }),
+  };
+  const mockDoc = {
+    hidden: false,
+    head,
+    body,
+    documentElement: html,
+    getElementById: (id) => head.children.find((c) => c.id === id) || null,
+    createElement: makeNode,
+    querySelector: (s) => (s.includes('model-selector-panel') ? panel : s.includes('model-selector-trigger') ? trigger : null),
+    querySelectorAll: (s) => {
+      if (s.includes('model-selector-panel')) return [panel];
+      if (s.includes('model-selector-trigger')) return [trigger];
+      return [];
+    },
+    addEventListener() {},
+  };
+
+  vm.runInNewContext(sliderSrc, {
+    window: mockWin,
+    document: mockDoc,
+    performance: { now: () => now },
+    localStorage: { getItem: () => null, setItem() {} },
+    requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length; },
+    cancelAnimationFrame(id) { if (id > 0 && rafs[id - 1]) rafs[id - 1] = null; },
+    setTimeout: () => 1,
+    clearTimeout() {},
+    AbortController,
+  });
+
+  const ctrl = factory();
+  ctrl._scan();
+
+  // Visual state must already be initialized BEFORE section enters the DOM
+  assert.equal(valAtInsert, 'Extra High');
+  assert.equal(fillAtInsert, 'calc(14px + (100% - 28px) * 1)');
+
+  const track = panel.querySelector('.ces-track');
+  const knob = panel.querySelector('.ces-knob');
+  const valEl = panel.querySelector('.ces-ag-effort-value');
+  const star0 = panel.querySelector('.ces-star');
+  const initialStarDur = star0.style.animationDuration;
+  const initialStarDelay = star0.style.animationDelay;
+  assert.ok(initialStarDur.endsWith('s') && initialStarDelay.endsWith('s'));
+
+  // Release at 62% -> commits High (index 2, pct = 2/3)
+  const x62 = 100 + 14 + (328.5 - 28) * 0.62;
+  track.dispatch('pointerdown', { button: 0, buttons: 1, clientX: x62, pointerId: 1 });
+  // Label rise class applies synchronously (no 1-frame opacity 1 -> 0.15 blink)
+  assert.equal(valEl.textContent, 'High');
+  assert.equal(valEl.classList.contains('ces-text-rise'), true);
+  assert.equal(knob.style.left, '0px');
+  assert.match(knob.style.transform, /^translate3d\(/);
+
+  // Release: knob hands off immediately at 0.62 (NOT 0!) and never mutates star duration/delay
+  track.dispatch('pointerup', { button: 0, buttons: 0, clientX: x62, pointerId: 1 });
+  assert.deepEqual(committed, ['Gemini 4 Neon (High)']);
+  assert.equal(knob.style.left, '');
+  assert.equal(knob.style.transform, '');
+  const handoffFill = knob.style.getPropertyValue('--ces-fill');
+  assert.ok(handoffFill.includes('0.62'), `expected knob handoff at release pct 0.62, got ${handoffFill}`);
+  assert.equal(star0.style.animationDuration, initialStarDur, 'star animationDuration must stay constant');
+  assert.equal(star0.style.animationDelay, initialStarDelay, 'star animationDelay must stay constant');
+  assert.ok(star0._rateUpdates.length > 0, 'star speed must update smoothly via updatePlaybackRate');
+
+  // Mid-snap external scan before React finishes updating selectedModel must NOT revert to old XHigh or 0
+  now += 20;
+  ctrl._scan();
+  assert.equal(valEl.textContent, 'High');
+  const midRafs = rafs.splice(0);
+  now += 20;
+  midRafs.forEach((fn) => fn && fn(now));
+  const midPct = Number(knob.style.getPropertyValue('--ces-fill').match(/\*\s*([0-9.]+)\)$/)?.[1]);
+  assert.ok(midPct >= 0.62 && midPct <= 0.67, `expected monotonic snap 0.62 -> 0.667, got ${midPct}`);
+
+  // Finish settle rAF to exact 2/3
+  now += 100;
+  rafs.splice(0).forEach((fn) => fn && fn(now));
+  const endPct = Number(knob.style.getPropertyValue('--ces-fill').match(/\*\s*([0-9.]+)\)$/)?.[1]);
+  assert.ok(Math.abs(endPct - 2 / 3) < 1e-4);
+
+  // Orchestrator planner effort change stays on orchestrator (does not overwrite selected model)
+  selected = opts[4];
+  now += 600;
+  ctrl._scan();
+  assert.equal(valEl.textContent, 'High');
+  const rootEl = panel.querySelector('.ces-root');
+  rootEl.dispatch('keydown', { key: 'ArrowRight' });
+  assert.deepEqual(orchCommitted, ['g-xhigh']);
+  assert.equal(committed.length, 1, 'orchestrator effort change must use orchPick.select, not setSelectedModel');
+  ctrl._scan();
+  assert.equal(valEl.textContent, 'Extra High');
+  // Second orchestrator key change must still stay in orchestrator mode
+  rootEl.dispatch('keydown', { key: 'ArrowLeft' });
+  assert.deepEqual(orchCommitted, ['g-xhigh', 'g-high']);
+  assert.equal(committed.length, 1);
+
+  ctrl.dispose();
+});
+
+test('context_guard suppresses auto-compact during streaming or unsent draft and shows shield when idle above threshold', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'context_guard.js'), 'utf8');
+  let factory = null;
+  let draftText = '';
+  const bodyChildren = [];
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      id: '',
+      textContent: '',
+      isConnected: true,
+      style: {},
+      children,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      append(...nodes) { children.push(...nodes); },
+      appendChild(n) { children.push(n); return n; },
+      addEventListener() {},
+      querySelector(s) { return s === '.agy-cg-txt' ? children.find((c) => c.className === 'agy-cg-txt') : null; },
+      remove() { const i = bodyChildren.indexOf(el); if (i >= 0) bodyChildren.splice(i, 1); el.isConnected = false; },
+    };
+    return el;
+  };
+  vm.runInNewContext(src, {
+    window: {
+      __AGY_CHANNELS__: {
+        register(id, f) { if (id === 'contextGuard') factory = f; },
+        getContext: () => ({ contextGuard: true, compactThreshold: 80 }),
+      },
+      addEventListener() {},
+    },
+    document: {
+      head: makeEl('head'),
+      body: { appendChild(n) { bodyChildren.push(n); return n; } },
+      documentElement: makeEl('html'),
+      getElementById: () => null,
+      createElement: makeEl,
+      createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+      querySelector: (s) => (s.includes('contenteditable') ? { textContent: draftText } : null),
+    },
+    AbortController,
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+  const ctrl = factory();
+  // Streaming -> suppressed
+  ctrl._onTelemetry({ detail: { cascadeId: 'c1', streaming: true, context: { usedPct: 88 } } });
+  assert.equal(bodyChildren.length, 0);
+  // Unsent draft -> suppressed
+  draftText = 'still typing';
+  ctrl._onTelemetry({ detail: { cascadeId: 'c1', streaming: false, context: { usedPct: 88 } } });
+  assert.equal(bodyChildren.length, 0);
+  // Idle & empty -> shows countdown banner
+  draftText = '';
+  ctrl._onTelemetry({ detail: { cascadeId: 'c1', streaming: false, context: { usedPct: 88 } } });
+  assert.equal(bodyChildren.length, 1);
+  ctrl.dispose();
+  assert.equal(bodyChildren.length, 0);
+});
+
+test('composer_drafts persists on debounced input and never wipes saved draft without explicit delete intent', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'composer_drafts.js'), 'utf8');
+  let factory = null;
+  const listeners = new Map();
+  const rpcCalls = [];
+  let editorText = '';
+  const editor = {
+    nodeType: 1,
+    tagName: 'DIV',
+    isConnected: true,
+    get innerText() { return editorText; },
+    get textContent() { return editorText; },
+    set textContent(v) { editorText = v; },
+    closest: (s) => (s.includes('contenteditable') ? editor : s.includes('data-cascade-id') ? { getAttribute: () => '11111111-2222-3333-4444-555555555555' } : null),
+    focus() {},
+    dispatchEvent() {},
+  };
+  vm.runInNewContext(src, {
+    window: {
+      __AGY_CHANNELS__: {
+        register(id, f) { if (id === 'composerDrafts') factory = f; },
+        getContext: () => ({ composerDrafts: true }),
+      },
+      __AGY_RPC_CALL__: async (binding, payload) => {
+        rpcCalls.push({ binding, payload });
+        return { ok: true, text: '' };
+      },
+    },
+    location: { href: 'http://127.0.0.1/' },
+    document: {
+      body: {},
+      querySelector: () => editor,
+      addEventListener(type, fn) { listeners.set(type, fn); },
+    },
+    AbortController,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout() {},
+  });
+  const ctrl = factory();
+  await new Promise((r) => setImmediate(r));
+  editorText = 'My long prompt draft';
+  listeners.get('input')({ target: editor });
+  await new Promise((r) => setImmediate(r));
+  assert.ok(rpcCalls.some((c) => c.binding === 'agyDraftsCall' && c.payload.action === 'set' && c.payload.text === 'My long prompt draft'));
+
+  // Empty input without Backspace/Delete/Send must NOT issue delete RPC
+  const beforeLen = rpcCalls.length;
+  editorText = '';
+  listeners.get('input')({ target: editor });
+  assert.equal(rpcCalls.slice(beforeLen).some((c) => c.payload.action === 'delete'), false);
+
+  // Explicit Enter sends delete RPC
+  listeners.get('keydown')({ target: editor, key: 'Enter', shiftKey: false, isComposing: false });
+  assert.ok(rpcCalls.some((c) => c.payload.action === 'delete'));
+  ctrl.dispose();
+});
+
+test('typing_polish hides native caret on focused composer, tracks empty <br> lines, and restores native caret cleanly', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'typing_polish.js'), 'utf8');
+  let factory = null;
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const rafQueue = [];
+  const headChildren = [];
+  const bodyChildren = [];
+  const styleProps = new Map();
+
+  function makeEl(tag) {
+    const attrs = new Map();
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      textContent: '',
+      style: {},
+      isConnected: true,
+      childNodes: [],
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      remove() {
+        el.isConnected = false;
+        const bi = bodyChildren.indexOf(el);
+        if (bi >= 0) bodyChildren.splice(bi, 1);
+        const hi = headChildren.indexOf(el);
+        if (hi >= 0) headChildren.splice(hi, 1);
+      },
+    };
+    return el;
+  }
+
+  const line1Br = {
+    nodeType: 1,
+    tagName: 'BR',
+    getBoundingClientRect: () => ({ left: 653, top: 902, width: 0, height: 18, right: 653, bottom: 920 }),
+  };
+  const line2Br = {
+    nodeType: 1,
+    tagName: 'BR',
+    getBoundingClientRect: () => ({ left: 608, top: 926, width: 0, height: 18, right: 608, bottom: 944 }),
+  };
+  const line1Span = {
+    nodeType: 1,
+    tagName: 'SPAN',
+    getClientRects: () => [{ left: 608, top: 902, width: 45, height: 18, right: 653, bottom: 920 }],
+    getBoundingClientRect: () => ({ left: 608, top: 902, width: 45, height: 18, right: 653, bottom: 920 }),
+  };
+  const pEl = {
+    nodeType: 1,
+    tagName: 'P',
+    childNodes: [line1Span, line1Br, line2Br],
+    getBoundingClientRect: () => ({ left: 608, top: 899, width: 700, height: 48, right: 1308, bottom: 947 }),
+  };
+
+  const editorAttrs = new Map();
+  const editor = {
+    nodeType: 1,
+    tagName: 'DIV',
+    isConnected: true,
+    isContentEditable: true,
+    childNodes: [pEl],
+    closest: (s) => (s.includes('agent-input-box') || s.includes('surface-composer') ? { tagName: 'DIV' } : null),
+    contains: (n) => n === editor || n === pEl || n === line1Span || n === line1Br || n === line2Br,
+    setAttribute(k, v) { editorAttrs.set(k, String(v)); },
+    getAttribute(k) { return editorAttrs.has(k) ? editorAttrs.get(k) : null; },
+    removeAttribute(k) { editorAttrs.delete(k); },
+    getBoundingClientRect: () => ({ left: 600, top: 891, width: 720, height: 80, right: 1320, bottom: 971 }),
+  };
+
+  let curSelection = {
+    rangeCount: 1,
+    isCollapsed: true,
+    getRangeAt: () => ({
+      startContainer: pEl,
+      startOffset: 2, // right before line2Br (Shift+Enter line 2)
+      getClientRects: () => [],
+      getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 }),
+    }),
+  };
+
+  let docFocused = true;
+  let activeEl = editor;
+
+  const mockDocument = {
+    head: { appendChild: (el) => { headChildren.push(el); return el; } },
+    body: { appendChild: (el) => { bodyChildren.push(el); return el; } },
+    documentElement: {
+      style: { setProperty: (k, v) => styleProps.set(k, v) },
+    },
+    get activeElement() { return activeEl; },
+    hasFocus: () => docFocused,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => headChildren.concat(bodyChildren).find((el) => el.id === id) || null,
+    querySelectorAll: (sel) => {
+      if (sel === '.agy-smooth-caret') return bodyChildren.filter((el) => el.className === 'agy-smooth-caret');
+      if (sel === '[data-agy-smooth-caret-host]') return editor.getAttribute('data-agy-smooth-caret-host') ? [editor] : [];
+      return [];
+    },
+    addEventListener(type, fn) {
+      const list = docListeners.get(type) || [];
+      list.push(fn);
+      docListeners.set(type, list);
+    },
+  };
+
+  const mockWindow = {
+    devicePixelRatio: 1,
+    getSelection: () => curSelection,
+    addEventListener(type, fn) {
+      const list = winListeners.get(type) || [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    __AGY_CHANNELS__: {
+      register(id, f) { if (id === 'typingPolish') factory = f; },
+      getContext: () => ({ smoothCaret: true, streamFade: false, themePrimary: '#22d3ee' }),
+    },
+  };
+
+  function flushRaf() {
+    while (rafQueue.length) {
+      const fn = rafQueue.shift();
+      fn();
+    }
+  }
+
+  vm.runInNewContext(src, {
+    window: mockWindow,
+    document: mockDocument,
+    AbortController,
+    requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length; },
+    cancelAnimationFrame() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+
+  const ctrl = factory();
+  flushRaf();
+
+  // 1) CSS must suppress native caret when host attribute is active
+  const styleEl = headChildren.find((el) => el.id === 'agy-typing-polish-css');
+  assert.ok(styleEl && styleEl.textContent.includes('caret-color:transparent!important'));
+
+  // 2) Only 1 custom caret element created, positioned on line 2 (top: 926), NOT stuck on line 1 (899)
+  const carets = bodyChildren.filter((el) => el.className === 'agy-smooth-caret');
+  assert.equal(carets.length, 1);
+  assert.equal(carets[0].getAttribute('data-vis'), '1');
+  assert.equal(carets[0].style.transform, 'translate3d(608px, 926px, 0)');
+  assert.equal(editor.getAttribute('data-agy-smooth-caret-host'), '1');
+
+  // 3) Non-collapsed selection hides custom caret and clears host attr
+  curSelection = {
+    rangeCount: 1,
+    isCollapsed: false,
+    getRangeAt: () => ({ startContainer: pEl, startOffset: 0 }),
+  };
+  docListeners.get('selectionchange').forEach((fn) => fn());
+  flushRaf();
+  assert.equal(carets[0].getAttribute('data-vis'), '0');
+  assert.equal(editor.getAttribute('data-agy-smooth-caret-host'), null);
+
+  // 4) Collapsed selection on line 2 again restores custom caret + native suppression; disabling smoothCaret cleans up completely
+  curSelection = {
+    rangeCount: 1,
+    isCollapsed: true,
+    getRangeAt: () => ({
+      startContainer: pEl,
+      startOffset: 2,
+      getClientRects: () => [],
+      getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 }),
+    }),
+  };
+  docListeners.get('selectionchange').forEach((fn) => fn());
+  flushRaf();
+  assert.equal(carets[0].getAttribute('data-vis'), '1');
+  assert.equal(editor.getAttribute('data-agy-smooth-caret-host'), '1');
+
+  ctrl.applyConfig({ smoothCaret: false, streamFade: true });
+  assert.equal(bodyChildren.filter((el) => el.className === 'agy-smooth-caret').length, 0);
+  assert.equal(editor.getAttribute('data-agy-smooth-caret-host'), null);
+
+  ctrl.dispose();
+});

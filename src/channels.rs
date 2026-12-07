@@ -28,10 +28,14 @@ pub enum ChannelId {
     WorkspaceErgo,
     InputHelpers,
     TranscriptTools,
+    TelemetryBar,
+    HostPerf,
+    ContextGuard,
+    ComposerDrafts,
 }
 
 impl ChannelId {
-    pub const ALL: [ChannelId; 14] = [
+    pub const ALL: [ChannelId; 18] = [
         ChannelId::Mascot,
         ChannelId::Workbench,
         ChannelId::ContextMenu,
@@ -46,6 +50,10 @@ impl ChannelId {
         ChannelId::WorkspaceErgo,
         ChannelId::InputHelpers,
         ChannelId::TranscriptTools,
+        ChannelId::TelemetryBar,
+        ChannelId::HostPerf,
+        ChannelId::ContextGuard,
+        ChannelId::ComposerDrafts,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -64,6 +72,10 @@ impl ChannelId {
             ChannelId::WorkspaceErgo => "workspaceErgo",
             ChannelId::InputHelpers => "inputHelpers",
             ChannelId::TranscriptTools => "transcriptTools",
+            ChannelId::TelemetryBar => "telemetryBar",
+            ChannelId::HostPerf => "hostPerf",
+            ChannelId::ContextGuard => "contextGuard",
+            ChannelId::ComposerDrafts => "composerDrafts",
         }
     }
 
@@ -83,6 +95,10 @@ impl ChannelId {
             ChannelId::WorkspaceErgo => "workspace_ergo",
             ChannelId::InputHelpers => "input_helpers",
             ChannelId::TranscriptTools => "transcript_tools",
+            ChannelId::TelemetryBar => "telemetry_bar",
+            ChannelId::HostPerf => "host_perf",
+            ChannelId::ContextGuard => "context_guard",
+            ChannelId::ComposerDrafts => "composer_drafts",
         }
     }
 
@@ -94,14 +110,18 @@ impl ChannelId {
             ChannelId::TypingPolish => "Smooth Caret & Velvet Stream Fade",
             ChannelId::ProjectPartitions => "Sidebar Project Partitions (3-Level)",
             ChannelId::InlineDiff => "Inline Diff Preview",
-            ChannelId::PeriodicPicker => "2D Flat Periodic Model Picker",
-            ChannelId::EffortSlider => "Reasoning Effort Slider",
+            ChannelId::PeriodicPicker => "2D Flat Periodic Model Picker v2 (Fiber)",
+            ChannelId::EffortSlider => "Reasoning Effort Slider v2 (Obsidian Prism Style)",
             ChannelId::VideoWallpaper => "Live Video Wallpaper (MP4/WebM)",
-            ChannelId::ContextVial => "512K Context Vial & Forecast",
+            ChannelId::ContextVial => "Legacy Floating Context Vial (Optional)",
             ChannelId::BorderBeam => "Composer Border Beam, Quota Halo & Sidebar Beam",
-            ChannelId::WorkspaceErgo => "Compact Layout, Bubble Tint, Unread Badge & Outline",
+            ChannelId::WorkspaceErgo => "Compact Layout, Bubble Tint, Focus Guard & Outline",
             ChannelId::InputHelpers => "SSH Paste, Long-Paste Attach & >20MB File Drop",
             ChannelId::TranscriptTools => "Full-Text Transcript Search & Markdown Export",
+            ChannelId::TelemetryBar => "Chat Telemetry Bar (Quota, tok/s, TTFT, Cache, Context)",
+            ChannelId::HostPerf => "Host Performance Accelerator & Battery Guard",
+            ChannelId::ContextGuard => "Context Guard & Safe Auto-Compact Shield",
+            ChannelId::ComposerDrafts => "Composer Draft Persistence (Per-Conversation)",
         }
     }
 
@@ -113,14 +133,18 @@ impl ChannelId {
             ChannelId::TypingPolish => &["typing_polish.js"],
             ChannelId::ProjectPartitions => &["partitions.js"],
             ChannelId::InlineDiff => &["inline_diff.js"],
-            ChannelId::PeriodicPicker => &["periodic_picker.js"],
-            ChannelId::EffortSlider => &["effort_slider.js"],
+            ChannelId::PeriodicPicker => &["model_fiber_bridge.js", "periodic_picker.js"],
+            ChannelId::EffortSlider => &["model_fiber_bridge.js", "effort_slider.js"],
             ChannelId::VideoWallpaper => &["video_wallpaper.js"],
             ChannelId::ContextVial => &["context_vial.js"],
             ChannelId::BorderBeam => &["border_beam.js"],
             ChannelId::WorkspaceErgo => &["workspace_ergo.js"],
             ChannelId::InputHelpers => &["input_helpers.js"],
             ChannelId::TranscriptTools => &["transcript_tools.js"],
+            ChannelId::TelemetryBar => &["telemetry_proxy.js", "telemetry_bar.js"],
+            ChannelId::HostPerf => &["host_perf.js"],
+            ChannelId::ContextGuard => &["context_guard.js"],
+            ChannelId::ComposerDrafts => &["composer_drafts.js"],
         }
     }
 
@@ -129,17 +153,21 @@ impl ChannelId {
             ChannelId::Mascot => 128 * 1024,
             ChannelId::Workbench => 48 * 1024,
             ChannelId::ContextMenu => 24 * 1024,
-            ChannelId::TypingPolish => 24 * 1024,
+            ChannelId::TypingPolish => 32 * 1024,
             ChannelId::ProjectPartitions => 64 * 1024,
             ChannelId::InlineDiff => 64 * 1024,
             ChannelId::PeriodicPicker => 64 * 1024,
-            ChannelId::EffortSlider => 48 * 1024,
+            ChannelId::EffortSlider => 84 * 1024,
             ChannelId::VideoWallpaper => 32 * 1024,
             ChannelId::ContextVial => 48 * 1024,
             ChannelId::BorderBeam => 36 * 1024,
             ChannelId::WorkspaceErgo => 36 * 1024,
             ChannelId::InputHelpers => 28 * 1024,
             ChannelId::TranscriptTools => 48 * 1024,
+            ChannelId::TelemetryBar => 72 * 1024,
+            ChannelId::HostPerf => 24 * 1024,
+            ChannelId::ContextGuard => 20 * 1024,
+            ChannelId::ComposerDrafts => 16 * 1024,
         }
     }
 
@@ -154,11 +182,15 @@ impl ChannelId {
             | ChannelId::EffortSlider
             | ChannelId::WorkspaceErgo
             | ChannelId::InputHelpers
-            | ChannelId::TranscriptTools => true,
+            | ChannelId::TranscriptTools
+            | ChannelId::TelemetryBar
+            | ChannelId::HostPerf => true,
             ChannelId::ProjectPartitions
             | ChannelId::VideoWallpaper
             | ChannelId::ContextVial
-            | ChannelId::BorderBeam => false,
+            | ChannelId::BorderBeam
+            | ChannelId::ContextGuard
+            | ChannelId::ComposerDrafts => false,
         }
     }
 
@@ -200,10 +232,17 @@ impl ChannelId {
                 .get("periodicPicker")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
-            ChannelId::EffortSlider => config
-                .get("effortSlider")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            ChannelId::EffortSlider => {
+                let slider = config
+                    .get("effortSlider")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let mem = config
+                    .get("effortMemory")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                slider || mem
+            }
             ChannelId::VideoWallpaper => config
                 .get("videoWallpaper")
                 .and_then(Value::as_bool)
@@ -248,11 +287,15 @@ impl ChannelId {
                     .get("pinOverview")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let focus_guard = config
+                    .get("strictInputFocus")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let limit = config
                     .get("sidebarProjectLimit")
                     .and_then(Value::as_i64)
                     .unwrap_or(0);
-                badge || outline || compact || tint || pin || limit != 0
+                badge || outline || compact || tint || pin || focus_guard || limit != 0
             }
             ChannelId::InputHelpers => {
                 let ssh = config
@@ -280,6 +323,29 @@ impl ChannelId {
                     .unwrap_or(true);
                 search || export
             }
+            ChannelId::TelemetryBar => config
+                .get("telemetryBar")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            ChannelId::HostPerf => {
+                let hp = config
+                    .get("hostPerf")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let batt = config
+                    .get("batterySaver")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                hp || batt
+            }
+            ChannelId::ContextGuard => config
+                .get("contextGuard")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            ChannelId::ComposerDrafts => config
+                .get("composerDrafts")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 }
@@ -438,6 +504,10 @@ mod tests {
         assert!(!ChannelId::ProjectPartitions.should_enable(&empty));
         assert!(!ChannelId::VideoWallpaper.should_enable(&empty));
         assert!(!ChannelId::ContextVial.should_enable(&empty));
+        assert!(ChannelId::TelemetryBar.should_enable(&empty));
+        assert!(ChannelId::HostPerf.should_enable(&empty));
+        assert!(!ChannelId::ContextGuard.should_enable(&empty));
+        assert!(!ChannelId::ComposerDrafts.should_enable(&empty));
 
         let off_cfg = json!({
             "mascot": "off",
@@ -479,5 +549,26 @@ mod tests {
         assert!(channel_manifest_path(&dist).is_file());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn all_repo_channels_compile_within_their_byte_budgets() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("engine")
+            .join("channels");
+        let dist = std::env::temp_dir().join(format!("agy-budget-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dist);
+        let built = build_channels(&src, &dist).unwrap();
+        assert_eq!(built.len(), ChannelId::ALL.len());
+        for ch in &built {
+            assert!(
+                ch.bytes <= ch.budget_bytes,
+                "Channel '{}' ({} B) exceeded budget ({} B)",
+                ch.id.as_str(),
+                ch.bytes,
+                ch.budget_bytes
+            );
+        }
+        let _ = fs::remove_dir_all(&dist);
     }
 }

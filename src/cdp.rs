@@ -851,6 +851,57 @@ pub fn verify_live_at(paths: &AppPaths) -> Result<VerifyOutcome> {
     })
 }
 
+#[derive(Debug, Clone)]
+pub struct ProbeOutcome {
+    pub port: u16,
+    pub total_count: usize,
+    pub broken_critical: usize,
+    pub results: Vec<Value>,
+}
+
+const PROBE_EXPR: &str = r#"(() => {
+    const hs = window.__AGY_HOST_SELECTORS__;
+    const evalRes = hs && typeof hs.evaluateAll === 'function'
+        ? hs.evaluateAll(document)
+        : { overallStatus: 'NO_REGISTRY', total: 0, counts: { primary: 0, fallback: 0, structural: 0, missing: 0, brokenCritical: 0 }, results: [] };
+    const bus = window.__AGY_DOM_BUS__;
+    const ch = window.__AGY_CHANNELS__;
+    return {
+        title: String(document.title || ''),
+        url: String(location.href || ''),
+        themeActive: Boolean(document.getElementById('antigravity-custom-theme-active')),
+        domBus: bus && typeof bus.getStats === 'function' ? bus.getStats() : null,
+        mountedChannels: ch && typeof ch.list === 'function' ? ch.list() : [],
+        lsProxyInstalled: typeof window.__AGY_LS_PROXY__ === 'function',
+        selectors: evalRes,
+    };
+})()"#;
+
+pub fn probe_live_at(paths: &AppPaths) -> Result<ProbeOutcome> {
+    let session = read_verified_session(paths)?
+        .ok_or("No configured isolated Antigravity session is ready")?;
+    let pages = discover_session_pages(&session, Duration::from_millis(2500))?;
+    if pages.is_empty() {
+        return Err("No verified Antigravity CDP pages".into());
+    }
+    let mut results = Vec::with_capacity(pages.len());
+    let mut broken_critical = 0usize;
+    for page in &pages {
+        let report = evaluate_verified(&session, page, PROBE_EXPR, Duration::from_secs(4))?;
+        broken_critical += report
+            .pointer("/selectors/counts/brokenCritical")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        results.push(report);
+    }
+    Ok(ProbeOutcome {
+        port: session.port,
+        total_count: pages.len(),
+        broken_critical,
+        results,
+    })
+}
+
 pub fn cleanup_open_pages() -> Result<usize> {
     cleanup_open_pages_at(&AppPaths::discover(None))
 }

@@ -45,6 +45,17 @@
   const STORAGE_PERIODIC_PICKER = 'agy_periodic_picker_v1';
   const STORAGE_EFFORT_SLIDER = 'agy_effort_slider_v1';
   const STORAGE_EFFORT_MEMORY = 'agy_effort_memory_v1';
+  const STORAGE_TELEMETRY_BAR = 'agy_telemetry_bar_v1';
+  const STORAGE_TELEMETRY_QUOTA_MODE = 'agy_telemetry_quota_mode_v1';
+  const STORAGE_TELEMETRY_TTFT = 'agy_telemetry_ttft_v1';
+  const STORAGE_TELEMETRY_VIAL_MODE = 'agy_telemetry_vial_mode_v1';
+  const STORAGE_PERF_MODE = 'agy_perf_mode_v1';
+  const STORAGE_HOST_PERF = 'agy_host_perf_v1';
+  const STORAGE_BATTERY_SAVER = 'agy_battery_saver_v1';
+  const STORAGE_CONTEXT_GUARD = 'agy_context_guard_v1';
+  const STORAGE_COMPACT_THRESHOLD = 'agy_compact_threshold_v1';
+  const STORAGE_COMPOSER_DRAFTS = 'agy_composer_drafts_v1';
+  const STORAGE_STRICT_FOCUS = 'agy_strict_focus_v1';
   const STORAGE_VIDEO_WP = 'agy_video_wp_v1';
   const STORAGE_VIDEO_WP_PATH = 'agy_video_wp_path_v1';
   const STORAGE_CONV_OVERLAY = 'agy_conv_overlay_v1';
@@ -218,6 +229,17 @@
     periodicPicker: [STORAGE_PERIODIC_PICKER, true],
     effortSlider: [STORAGE_EFFORT_SLIDER, true],
     effortMemory: [STORAGE_EFFORT_MEMORY, true],
+    telemetryBar: [STORAGE_TELEMETRY_BAR, true],
+    telemetryQuotaMode: [STORAGE_TELEMETRY_QUOTA_MODE, 'compact'],
+    telemetryShowTtft: [STORAGE_TELEMETRY_TTFT, false],
+    telemetryVialMode: [STORAGE_TELEMETRY_VIAL_MODE, 'bar'],
+    performanceMode: [STORAGE_PERF_MODE, 'balanced'],
+    hostPerf: [STORAGE_HOST_PERF, true],
+    batterySaver: [STORAGE_BATTERY_SAVER, false],
+    contextGuard: [STORAGE_CONTEXT_GUARD, false],
+    compactThreshold: [STORAGE_COMPACT_THRESHOLD, 85, 60, 95],
+    composerDrafts: [STORAGE_COMPOSER_DRAFTS, false],
+    strictInputFocus: [STORAGE_STRICT_FOCUS, false],
     videoWallpaper: [STORAGE_VIDEO_WP, false],
     videoWallpaperPath: [STORAGE_VIDEO_WP_PATH, ''],
     convOverlay: [STORAGE_CONV_OVERLAY, 0, 0, 100],
@@ -328,6 +350,9 @@
     if (key === 'composerQuotaHaloWindow') return ['auto', '5h', 'weekly'].includes(value) ? value : undefined;
     if (key === 'composerQuotaHaloTone') return ['semantic', 'monochrome'].includes(value) ? value : undefined;
     if (key === 'sidebarRunningBeamStyle') return ['sweep', 'pulse-inner', 'pulse-outside'].includes(value) ? value : undefined;
+    if (key === 'performanceMode') return ['auto', 'performance', 'balanced', 'quality'].includes(value) ? value : undefined;
+    if (key === 'telemetryQuotaMode') return ['compact', 'both'].includes(value) ? value : undefined;
+    if (key === 'telemetryVialMode') return ['bar', 'vial'].includes(value) ? value : undefined;
     if (key === 'videoWallpaperPath') {
       if (typeof value !== 'string' || value.length > 512) return undefined;
       const t = value.trim();
@@ -1712,6 +1737,9 @@
       scheduleAutoRotate(st);
     }
     applyExtraVisuals(st, mainTheme);
+    if (window.__AGY_DOM_BUS__ && typeof window.__AGY_DOM_BUS__.setPerformanceMode === 'function') {
+      window.__AGY_DOM_BUS__.setPerformanceMode(st.performanceMode || 'balanced');
+    }
     if (window.__AGY_CHANNELS__ && typeof window.__AGY_CHANNELS__.syncAll === 'function') {
       window.__AGY_CHANNELS__.syncAll(buildChannelContext(st, mainTheme));
     }
@@ -2080,6 +2108,10 @@
       try { window.__AGY_SHELL_RO__.disconnect(); } catch (e) {}
       window.__AGY_SHELL_RO__ = null;
     }
+    if (window.__AGY_DOM_BUS_UNSUB__) {
+      try { window.__AGY_DOM_BUS_UNSUB__(); } catch (e) {}
+      window.__AGY_DOM_BUS_UNSUB__ = null;
+    }
     if (window.__AGY_MODAL_OBSERVER__) {
       try { window.__AGY_MODAL_OBSERVER__.disconnect(); } catch (e) {}
       window.__AGY_MODAL_OBSERVER__ = null;
@@ -2348,9 +2380,48 @@
             <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-diff" type="checkbox" ${st.inlineDiff ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Inline Diff</label>
             <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-p2d" type="checkbox" ${st.periodicPicker ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>2D Model Picker</label>
             <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-eff" type="checkbox" ${st.effortSlider ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Effort Slider</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-eff-mem" type="checkbox" ${st.effortMemory ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Effort Memory</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-tel" type="checkbox" ${st.telemetryBar ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Chat Telemetry (Quota + tok/s)</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-hp" type="checkbox" ${st.hostPerf ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Host Perf Accelerator</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-cg" type="checkbox" ${st.contextGuard ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Context Guard</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-drafts" type="checkbox" ${st.composerDrafts ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Draft Persistence</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-focus" type="checkbox" ${st.strictInputFocus ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Strict Focus Guard</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-batt" type="checkbox" ${st.batterySaver ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Battery Saver</label>
             <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-part" type="checkbox" ${st.projectPartitions ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Project Partitions</label>
-            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-vial" type="checkbox" ${st.contextVial ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>512K Context Vial</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-vial" type="checkbox" ${st.contextVial ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Legacy Floating Vial</label>
             <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-ch-vwp" type="checkbox" ${st.videoWallpaper ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Video Wallpaper</label>
+          </div>
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07);">
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
+              Perf Tier
+              <select id="agy-perf-mode" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+                <option value="balanced" ${st.performanceMode === 'balanced' ? 'selected' : ''}>Balanced (180Hz)</option>
+                <option value="performance" ${st.performanceMode === 'performance' ? 'selected' : ''}>Performance (60Hz Eco)</option>
+                <option value="quality" ${st.performanceMode === 'quality' ? 'selected' : ''}>Quality (Uncapped)</option>
+                <option value="auto" ${st.performanceMode === 'auto' ? 'selected' : ''}>Auto</option>
+              </select>
+            </label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
+              Chat Quota
+              <select id="agy-tel-qmode" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+                <option value="compact" ${st.telemetryQuotaMode === 'compact' ? 'selected' : ''}>Compact (Lowest)</option>
+                <option value="both" ${st.telemetryQuotaMode === 'both' ? 'selected' : ''}>Both (5H + 1W)</option>
+              </select>
+            </label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;"><input id="agy-tel-ttft" type="checkbox" ${st.telemetryShowTtft ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>Show TTFT Chip</label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
+              Context View
+              <select id="agy-tel-vial" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+                <option value="bar" ${st.telemetryVialMode === 'bar' ? 'selected' : ''}>Clean Bar</option>
+                <option value="vial" ${st.telemetryVialMode === 'vial' ? 'selected' : ''}>2D Liquid Vial</option>
+              </select>
+            </label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
+              Compact At
+              <select id="agy-cg-thresh" style="color-scheme: dark; background: rgba(15,23,42,0.88); color:#f4f4f5; border:1px solid ${mainTheme.borderColor}; border-radius:7px; padding:3px 6px; font-size:12px;">
+                ${[75, 80, 85, 90, 95].map(p => `<option value="${p}" ${st.compactThreshold === p ? 'selected' : ''}>${p}%</option>`).join('')}
+              </select>
+            </label>
           </div>
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07);">
             <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
@@ -2769,9 +2840,21 @@
     bindCheck('#agy-ch-diff', 'inlineDiff');
     bindCheck('#agy-ch-p2d', 'periodicPicker');
     bindCheck('#agy-ch-eff', 'effortSlider');
+    bindCheck('#agy-ch-eff-mem', 'effortMemory');
+    bindCheck('#agy-ch-tel', 'telemetryBar');
+    bindCheck('#agy-ch-hp', 'hostPerf');
+    bindCheck('#agy-ch-cg', 'contextGuard');
+    bindCheck('#agy-ch-drafts', 'composerDrafts');
+    bindCheck('#agy-ch-focus', 'strictInputFocus');
+    bindCheck('#agy-ch-batt', 'batterySaver');
     bindCheck('#agy-ch-part', 'projectPartitions');
     bindCheck('#agy-ch-vial', 'contextVial');
     bindCheck('#agy-ch-vwp', 'videoWallpaper');
+    bindSelect('#agy-perf-mode', 'performanceMode');
+    bindSelect('#agy-tel-qmode', 'telemetryQuotaMode');
+    bindCheck('#agy-tel-ttft', 'telemetryShowTtft');
+    bindSelect('#agy-tel-vial', 'telemetryVialMode');
+    bindSelect('#agy-cg-thresh', 'compactThreshold', true);
     bindSelect('#agy-chat-font', 'chatFont');
     bindSelect('#agy-code-font', 'codeFont');
     bindCheck('#agy-code-lig', 'codeLigatures');
@@ -4807,16 +4890,35 @@
   window.__AGY_SIDE_EL__ = null;
   window.__AGY_SIDE_HAS_CONTENT__ = false;
   window.__AGY_FORCE_METRICS__ = false;
+  if (window.__AGY_DOM_BUS_UNSUB__) {
+    try { window.__AGY_DOM_BUS_UNSUB__(); } catch (e) {}
+    window.__AGY_DOM_BUS_UNSUB__ = null;
+  }
   if (window.__AGY_MODAL_OBSERVER__) {
     window.__AGY_MODAL_OBSERVER__.disconnect();
+    window.__AGY_MODAL_OBSERVER__ = null;
   }
-  window.__AGY_MODAL_OBSERVER__ = new MutationObserver(scheduleTick);
-  window.__AGY_MODAL_OBSERVER__.observe(document.body, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ['data-has-browser-hole', 'data-browser-hole']
-  });
+  if (window.__AGY_DOM_BUS__ && typeof window.__AGY_DOM_BUS__.subscribe === 'function') {
+    window.__AGY_DOM_BUS_UNSUB__ = window.__AGY_DOM_BUS__.subscribe('coreShell', scheduleTick, {
+      priority: 'normal',
+      ignoreEditor: true,
+      ignoreSidePanel: true,
+      observeOptions: {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-has-browser-hole', 'data-browser-hole']
+      }
+    });
+  } else {
+    window.__AGY_MODAL_OBSERVER__ = new MutationObserver(scheduleTick);
+    window.__AGY_MODAL_OBSERVER__.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-has-browser-hole', 'data-browser-hole']
+    });
+  }
   tick(true);
 
   return 'Antigravity Custom Theme Engine Ready!';

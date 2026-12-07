@@ -1,7 +1,10 @@
 pub mod custom_css;
+pub mod drafts;
 pub mod inline_diff;
 pub mod partitions;
 pub mod paste_store;
+pub mod telemetry;
+pub mod telemetry_metrics;
 pub mod transcripts;
 
 use crate::paths::AppPaths;
@@ -13,14 +16,18 @@ pub const MEDIA_BINDING: &str = "agyMediaCall";
 pub const TRANSCRIPT_BINDING: &str = "agyTranscriptCall";
 pub const CUSTOM_CSS_BINDING: &str = "agyCustomCssCall";
 pub const PASTE_BINDING: &str = "agyPasteCall";
+pub const TELEMETRY_BINDING: &str = "agyTelemetryCall";
+pub const DRAFTS_BINDING: &str = "agyDraftsCall";
 
-pub const ALL_RPC_BINDINGS: [&str; 6] = [
+pub const ALL_RPC_BINDINGS: [&str; 8] = [
     PARTITIONS_BINDING,
     INLINE_DIFF_BINDING,
     MEDIA_BINDING,
     TRANSCRIPT_BINDING,
     CUSTOM_CSS_BINDING,
     PASTE_BINDING,
+    TELEMETRY_BINDING,
+    DRAFTS_BINDING,
 ];
 
 /// Dispatches an RPC call received via `Runtime.bindingCalled` on a verified top-level frame.
@@ -43,6 +50,8 @@ pub fn dispatch_rpc(
         TRANSCRIPT_BINDING => transcripts::handle_request(&parsed),
         CUSTOM_CSS_BINDING => custom_css::handle_request(&parsed, paths),
         PASTE_BINDING => paste_store::handle_request(&parsed, paths),
+        TELEMETRY_BINDING => telemetry::handle_request(&parsed).0,
+        DRAFTS_BINDING => drafts::handle_request(&parsed, paths),
         _ => json!({ "ok": false, "error": "unknown_binding" }),
     };
     Some((req_id, response))

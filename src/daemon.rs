@@ -11,8 +11,12 @@ use crate::daemon_control::DaemonLease;
 use crate::media_server::MediaServer;
 use crate::paths::{read_verified_session, AppPaths, VerifiedSession};
 use crate::rpc::custom_css::{custom_css_path, load_custom_css};
+use crate::rpc::telemetry::{
+    handle_request as handle_telemetry_rpc, has_fresh_ls_quota, maybe_reclaim_idle_cache,
+};
 use crate::rpc::{
-    dispatch_rpc, ALL_RPC_BINDINGS, CUSTOM_CSS_BINDING, PASTE_BINDING, TRANSCRIPT_BINDING,
+    dispatch_rpc, ALL_RPC_BINDINGS, CUSTOM_CSS_BINDING, PASTE_BINDING, TELEMETRY_BINDING,
+    TRANSCRIPT_BINDING,
 };
 use crate::sys::{register_shutdown_flag, trim_working_set};
 use crate::ws::{WsClient, WsEvent};
@@ -33,7 +37,7 @@ const MAX_RPC_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_QUOTA_SYNC_SECONDS: u64 = 60;
 const RETRY_QUOTA_SYNC_SECONDS: u64 = 10;
 const INSTALL_ENGINE: &str = "agySaveThemeConfig";
-const EXTRA_BINDINGS: [&str; 6] = ALL_RPC_BINDINGS;
+const EXTRA_BINDINGS: [&str; 8] = ALL_RPC_BINDINGS;
 
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
@@ -805,6 +809,37 @@ fn run_session_loop(
                             }
                             continue;
                         }
+                        if bname == TELEMETRY_BINDING {
+                            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                                if let Some(req_id) = parsed
+                                    .get("reqId")
+                                    .and_then(Value::as_str)
+                                    .filter(|id| !id.is_empty() && id.len() <= 64)
+                                {
+                                    let (resp, maybe_quota) = handle_telemetry_rpc(&parsed);
+                                    if let Some(quota) = maybe_quota {
+                                        *shared.latest_quota.lock().unwrap() = Some(quota.clone());
+                                        queue_quota_update(&shared.sessions, &quota);
+                                    }
+                                    let safe_resp = if serde_json::to_string(&resp)
+                                        .map_or(usize::MAX, |s| s.len())
+                                        > MAX_RPC_RESPONSE_BYTES
+                                    {
+                                        json!({ "ok": false, "error": "response_too_large" })
+                                    } else {
+                                        resp
+                                    };
+                                    let _ = call(
+                                        &mut ws,
+                                        &mut next,
+                                        ctx,
+                                        "return window.__AGY_RPC_RESOLVE__?.(value.reqId, value.response) ?? false;",
+                                        json!({ "reqId": req_id, "response": safe_resp }),
+                                    );
+                                }
+                            }
+                            continue;
+                        }
                         if let Some((req_id, resp)) = dispatch_rpc(bname, raw, paths, &mut |req| {
                             handle_media_rpc(shared, req)
                         }) {
@@ -1081,6 +1116,9 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
 
         if scan_due {
             last_scan = Instant::now();
+            if maybe_reclaim_idle_cache() {
+                trim_working_set();
+            }
             match read_verified_session(&paths) {
                 Ok(Some(info)) => {
                     match discover_session_pages(&info, Duration::from_millis(2500)) {
@@ -1144,7 +1182,13 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
             && !sessions.lock().unwrap().is_empty()
             && next_quota_due.is_some_and(|due| Instant::now() >= due)
         {
-            if let Some(session) = last_session.as_ref().cloned() {
+            // Skip spawning the heavy hidden Electron Settings target whenever fresh
+            // Language Server / Renderer Proxy quota arrived within the active interval.
+            if has_fresh_ls_quota(quota_interval) {
+                let now_inst = Instant::now();
+                last_quota_success_start = Some(now_inst);
+                next_quota_due = Some(now_inst + quota_interval);
+            } else if let Some(session) = last_session.as_ref().cloned() {
                 let started_at = Instant::now();
                 let target_slot = Arc::clone(&active_quota_target);
                 let worker = thread::spawn(move || {
