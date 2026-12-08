@@ -2060,6 +2060,355 @@ test('effort_slider hands off drag without jumping to 0, keeps star phases stabl
   ctrl.dispose();
 });
 
+test('effort_slider keeps nested Thinking effort submenu open across corridor and inside submenu while preserving inert guard', () => {
+  const bridgeSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'model_fiber_bridge.js'), 'utf8');
+  const sliderSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'effort_slider.js'), 'utf8');
+  assert.match(sliderSrc, /\[data-ces-panel-shell="1"\]\{[^}]*overflow-x:visible!important/);
+
+  let factory = null;
+  let subOpen = true;
+  const frcCalls = [];
+  const docListeners = new Map();
+  const makeDomNode = (tag, rect, initAttrs = {}) => {
+    const attrs = new Map(Object.entries(initAttrs));
+    const classes = new Set();
+    const listeners = new Map();
+    const props = new Map();
+    const node = {
+      nodeType: 1,
+      tagName: String(tag).toUpperCase(),
+      id: initAttrs.id || '',
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      isConnected: true,
+      hidden: false,
+      textContent: '',
+      dataset: {},
+      style: { setProperty(k, v) { props.set(k, String(v)); }, getPropertyValue(k) { return props.get(k) || ''; } },
+      className: '',
+      classList: { add: (...cs) => cs.forEach((c) => classes.add(c)), remove: (...cs) => cs.forEach((c) => classes.delete(c)), contains: (c) => classes.has(c), toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)) },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(ch) { ch.parentElement = node; ch.parentNode = node; node.children.push(ch); return ch; },
+      insertBefore(ch, ref) { ch.parentElement = node; ch.parentNode = node; const i = node.children.indexOf(ref); if (i >= 0) node.children.splice(i, 0, ch); else node.children.push(ch); return ch; },
+      contains(t) { if (!t) return false; if (t === node) return true; return node.children.some((c) => c.contains?.(t)); },
+      closest(sel) {
+        for (let cur = node; cur; cur = cur.parentElement) {
+          if (sel.includes('[role="menuitem"][aria-haspopup="menu"]') && cur.getAttribute?.('role') === 'menuitem' && cur.getAttribute?.('aria-haspopup') === 'menu') return cur;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (sel === '[role="menuitem"][aria-haspopup="menu"]' && c.getAttribute('role') === 'menuitem' && c.getAttribute('aria-haspopup') === 'menu') out.push(c);
+            if (sel === '[role="menu"]' && c.getAttribute('role') === 'menu') out.push(c);
+            if (sel === '[data-nested][role="menu"]' && c.hasAttribute('data-nested') && c.getAttribute('role') === 'menu') out.push(c);
+            walk(c);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
+      addEventListener(tp, fn) { if (!listeners.has(tp)) listeners.set(tp, []); listeners.get(tp).push(fn); },
+      removeEventListener(tp, fn) { const l = listeners.get(tp); if (l) listeners.set(tp, l.filter((x) => x !== fn)); },
+      dispatch(tp, ev) { (listeners.get(tp) || []).forEach((fn) => fn(ev)); },
+      getBoundingClientRect: () => rect,
+      remove() { node.isConnected = false; },
+    };
+    return node;
+  };
+
+  const shell = makeDomNode('div', { left: 539, top: 613, right: 898, bottom: 950, width: 359, height: 337 }, { 'data-base-ui-inert': '', role: 'dialog' });
+  shell.style.pointerEvents = 'none';
+  const panel = makeDomNode('div', { left: 539, top: 613, right: 898, bottom: 950, width: 359, height: 337 }, { 'data-testid': 'model-selector-panel', role: 'menu' });
+  shell.appendChild(panel);
+  const trigRow = makeDomNode('div', { left: 539, top: 634, right: 898, bottom: 658, width: 359, height: 24 }, { role: 'menuitem', 'aria-haspopup': 'menu', 'aria-expanded': 'true', 'data-popup-open': '', 'aria-controls': 'sub-eff' });
+  panel.appendChild(trigRow);
+  const subMenu = makeDomNode('div', { left: 902, top: 628, right: 1062, bottom: 772, width: 160, height: 144 }, { id: 'sub-eff', role: 'menu', 'data-nested': '' });
+  panel.appendChild(subMenu);
+
+  const frc = {
+    setOpen(nextOpen, details) {
+      frcCalls.push({ nextOpen, reason: details?.reason });
+      subOpen = Boolean(nextOpen);
+      subMenu.hidden = !subOpen;
+    },
+  };
+  const origFrcSetOpen = frc.setOpen;
+  trigRow.__reactFiber$sub = {
+    memoizedProps: { store: { state: { floatingParentNodeId: 'root', floatingRootContext: frc } } },
+    return: null,
+  };
+
+  const doc = {
+    head: makeDomNode('head', { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    body: shell,
+    documentElement: makeDomNode('html', { left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 }),
+    getElementById(id) { return id === 'sub-eff' ? subMenu : null; },
+    createElement: (tag) => makeDomNode(tag, { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    querySelectorAll(sel) {
+      if (sel.includes('model-selector-panel')) return [panel];
+      return shell.querySelectorAll(sel);
+    },
+    querySelector(sel) { return doc.querySelectorAll(sel)[0] || null; },
+    elementFromPoint: () => null,
+    addEventListener(tp, fn) { if (!docListeners.has(tp)) docListeners.set(tp, []); docListeners.get(tp).push(fn); },
+    removeEventListener(tp, fn) { const l = docListeners.get(tp); if (l) docListeners.set(tp, l.filter((x) => x !== fn)); },
+  };
+  doc.body.parentElement = doc.documentElement;
+  const emitDoc = (tp, ev) => (docListeners.get(tp) || []).slice().forEach((fn) => fn(ev));
+
+  const sandboxWin = {
+    __AGY_CHANNELS__: { register(id, fn) { if (id === 'effortSlider') factory = fn; } },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  vm.runInNewContext(bridgeSrc, { window: sandboxWin, document: doc, localStorage: { getItem: () => null, setItem() {} } });
+  vm.runInNewContext(sliderSrc, { window: sandboxWin, document: doc, localStorage: { getItem: () => null, setItem() {} }, AbortController, setTimeout, clearTimeout, queueMicrotask });
+
+  const ctrl = factory();
+  ctrl._scan();
+  assert.notEqual(frc.setOpen, origFrcSetOpen, 'submenu frc.setOpen must be patched');
+  assert.equal(shell.hasAttribute('data-base-ui-inert'), true, 'releasePanelInertLock must preserve Base UI inert while submenu is open');
+  assert.equal(shell.style.pointerEvents, 'none');
+
+  // Record exit anchor on trigger row, then enter diagonal corridor toward Thinking effort menu
+  panel.dispatch('pointermove', { clientX: 892, clientY: 646, target: trigRow });
+  emitDoc('pointermove', { clientX: 900, clientY: 660, target: doc.documentElement });
+  frc.setOpen(false, { reason: 'trigger-hover', event: { clientX: 900, clientY: 660 } });
+  assert.equal(subOpen, true, 'corridor traversal must keep submenu open');
+  assert.equal(frcCalls.length, 0);
+
+  // Move inside Thinking effort menu
+  emitDoc('pointermove', { clientX: 940, clientY: 720, target: subMenu });
+  frc.setOpen(false, { reason: 'trigger-hover', event: { clientX: 940, clientY: 720 } });
+  assert.equal(subOpen, true, 'resting inside submenu must keep submenu open');
+  assert.equal(frcCalls.length, 0);
+
+  // Explicit outside-press remains permitted; outside pointer move closes trigger-hover submenu cleanly
+  frc.setOpen(false, { reason: 'outside-press' });
+  assert.equal(subOpen, false);
+  assert.deepEqual(frcCalls, [{ nextOpen: false, reason: 'outside-press' }]);
+
+  subOpen = true; subMenu.hidden = false;
+  ctrl._scan();
+  emitDoc('pointermove', { clientX: 200, clientY: 200, target: doc.documentElement });
+  assert.equal(subOpen, false, 'moving far outside both panels must close submenu');
+
+  ctrl.dispose();
+  assert.equal(frc.setOpen, origFrcSetOpen, 'dispose must restore original frc.setOpen');
+});
+
+test('effort_slider dispose cleans fallback/trigger tint and submenu close/data-closed/DOM-removal unlocks inert', async () => {
+  const bridgeSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'model_fiber_bridge.js'), 'utf8');
+  const sliderSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'effort_slider.js'), 'utf8');
+
+  let factory = null;
+  let subOpen = true;
+  let moCallback = null;
+  let pointEl = null;
+  const scheduled = [];
+  const docListeners = new Map();
+  const makeNode = (tag, rect, initAttrs = {}) => {
+    const attrs = new Map(Object.entries(initAttrs));
+    const classes = new Set();
+    const listeners = new Map();
+    const props = new Map();
+    const node = {
+      nodeType: 1,
+      tagName: String(tag).toUpperCase(),
+      id: initAttrs.id || '',
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      isConnected: true,
+      hidden: false,
+      textContent: '',
+      dataset: {},
+      style: { color: '', opacity: '', fontWeight: '', pointerEvents: '', setProperty(k, v) { props.set(k, String(v)); }, getPropertyValue(k) { return props.get(k) || ''; } },
+      className: '',
+      classList: { add: (...cs) => cs.forEach((c) => classes.add(c)), remove: (...cs) => cs.forEach((c) => classes.delete(c)), contains: (c) => classes.has(c), toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)) },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(ch) { ch.parentElement = node; ch.parentNode = node; node.children.push(ch); return ch; },
+      insertBefore(ch, ref) { ch.parentElement = node; ch.parentNode = node; const i = node.children.indexOf(ref); if (i >= 0) node.children.splice(i, 0, ch); else node.children.push(ch); return ch; },
+      contains(t) { if (!t) return false; if (t === node) return true; return node.children.some((c) => c.contains?.(t)); },
+      closest(sel) {
+        for (let cur = node; cur; cur = cur.parentElement) {
+          if (sel.includes('[role="menuitem"][aria-haspopup="menu"]') && cur.getAttribute?.('role') === 'menuitem' && cur.getAttribute?.('aria-haspopup') === 'menu') return cur;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (sel.includes('model-selector-panel') && c.getAttribute('data-testid') === 'model-selector-panel') out.push(c);
+            if (sel === '[role="menuitem"][aria-haspopup="menu"]' && c.getAttribute('role') === 'menuitem' && c.getAttribute('aria-haspopup') === 'menu') out.push(c);
+            if (sel === '[role="menu"]' && c.getAttribute('role') === 'menu') out.push(c);
+            if (sel === '[data-nested][role="menu"]' && c.hasAttribute('data-nested') && c.getAttribute('role') === 'menu') out.push(c);
+            if (sel === '[data-agy-eff-enhanced]' && c.dataset?.agyEffEnhanced !== undefined) out.push(c);
+            if (sel === '[data-ces-part="trigger-effort"]' && c.getAttribute('data-ces-part') === 'trigger-effort') out.push(c);
+            if (sel.includes('data-agy-eff-section') && (c.hasAttribute('data-agy-eff-section') || c.id === 'ag-codex-effort-slider-styles')) out.push(c);
+            walk(c);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
+      addEventListener(tp, fn) { if (!listeners.has(tp)) listeners.set(tp, []); listeners.get(tp).push(fn); },
+      removeEventListener(tp, fn) { const l = listeners.get(tp); if (l) listeners.set(tp, l.filter((x) => x !== fn)); },
+      dispatch(tp, ev) { (listeners.get(tp) || []).slice().forEach((fn) => fn(ev)); },
+      getBoundingClientRect: () => rect,
+      remove() {
+        node.isConnected = false;
+        if (node.parentNode) {
+          node.parentNode.children = node.parentNode.children.filter((c) => c !== node);
+          node.parentNode = node.parentElement = null;
+        }
+      },
+    };
+    return node;
+  };
+
+  const docRoot = makeNode('html', { left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 });
+  const head = makeNode('head', { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 });
+  const body = makeNode('body', { left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 });
+  const shell = makeNode('div', { left: 539, top: 613, right: 898, bottom: 950, width: 359, height: 337 }, { 'data-base-ui-inert': '', role: 'dialog' });
+  shell.style.pointerEvents = 'none';
+  docRoot.appendChild(head);
+  docRoot.appendChild(body);
+  body.appendChild(shell);
+
+  const panel = makeNode('div', { left: 539, top: 613, right: 898, bottom: 950, width: 359, height: 337 }, { 'data-testid': 'model-selector-panel', role: 'menu' });
+  shell.appendChild(panel);
+  const trigRow = makeNode('div', { left: 539, top: 634, right: 898, bottom: 658, width: 359, height: 24 }, { role: 'menuitem', 'aria-haspopup': 'menu', 'aria-expanded': 'true', 'data-popup-open': '', 'aria-controls': 'sub-eff' });
+  const siblingRow = makeNode('div', { left: 539, top: 662, right: 898, bottom: 686, width: 359, height: 24 }, { role: 'menuitem', 'aria-haspopup': 'menu' });
+  const sibHoverEvents = [];
+  siblingRow.dispatchEvent = (ev) => { sibHoverEvents.push(ev.type); };
+  panel.appendChild(trigRow);
+  panel.appendChild(siblingRow);
+  const subMenu = makeNode('div', { left: 902, top: 628, right: 1062, bottom: 772, width: 160, height: 144 }, { id: 'sub-eff', role: 'menu', 'data-nested': '' });
+  panel.appendChild(subMenu);
+
+  const fallbackSec = makeNode('div', { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, { 'data-agy-eff-section': 'fallback' });
+  const enhancedGrp = makeNode('div', { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 });
+  enhancedGrp.dataset.agyEffEnhanced = '1';
+  const tintedSpan = makeNode('span', { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, { 'data-ces-part': 'trigger-effort' });
+  tintedSpan.style.color = '#8b5cf6'; tintedSpan.style.opacity = '1'; tintedSpan.style.fontWeight = '600';
+  shell.appendChild(fallbackSec);
+  shell.appendChild(enhancedGrp);
+  shell.appendChild(tintedSpan);
+
+  const frc = {
+    setOpen(nextOpen) {
+      subOpen = Boolean(nextOpen);
+      subMenu.hidden = !subOpen;
+    },
+  };
+  const origFrcSetOpen = frc.setOpen;
+  trigRow.__reactFiber$sub = { memoizedProps: { store: { state: { floatingParentNodeId: 'root', floatingRootContext: frc } } }, return: null };
+
+  const doc = {
+    head,
+    body,
+    documentElement: docRoot,
+    getElementById(id) {
+      if (id === 'sub-eff') return subMenu.isConnected ? subMenu : null;
+      return head.children.find((c) => c.id === id) || null;
+    },
+    createElement: (tag) => makeNode(tag, { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    querySelectorAll: (sel) => docRoot.querySelectorAll(sel),
+    querySelector: (sel) => (sel.includes('model-selector-panel') ? panel : docRoot.querySelectorAll(sel)[0] || null),
+    elementFromPoint: () => pointEl,
+    addEventListener(tp, fn) { if (!docListeners.has(tp)) docListeners.set(tp, []); docListeners.get(tp).push(fn); },
+    removeEventListener(tp, fn) { const l = docListeners.get(tp); if (l) docListeners.set(tp, l.filter((x) => x !== fn)); },
+  };
+  const emitDoc = (tp, ev) => (docListeners.get(tp) || []).slice().forEach((fn) => fn(ev));
+  class MockMO { constructor(cb) { moCallback = cb; } observe() {} disconnect() {} }
+  class MockEv { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } }
+
+  const sandboxWin = {
+    __AGY_CHANNELS__: { register(id, fn) { if (id === 'effortSlider') factory = fn; } },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  vm.runInNewContext(bridgeSrc, { window: sandboxWin, document: doc, localStorage: { getItem: () => null, setItem() {} } });
+  vm.runInNewContext(sliderSrc, {
+    window: sandboxWin,
+    document: doc,
+    localStorage: { getItem: () => null, setItem() {} },
+    MutationObserver: MockMO,
+    PointerEvent: MockEv,
+    MouseEvent: MockEv,
+    AbortController,
+    setTimeout: (fn) => { scheduled.push(fn); return scheduled.length; },
+    clearTimeout() {},
+    queueMicrotask,
+  });
+
+  const ctrl = factory();
+  ctrl._scan();
+  assert.notEqual(frc.setOpen, origFrcSetOpen);
+  assert.equal(shell.hasAttribute('data-base-ui-inert'), true);
+
+  // 1) Base UI data-closed marks submenu as closed so releasePanelInertLock unlocks inert
+  subMenu.setAttribute('data-closed', '');
+  assert.equal(sandboxWin.__AGY_MODEL_FIBER__.hasVisibleNestedSubmenu(doc, panel), false);
+  subMenu.removeAttribute('data-closed');
+
+  // 2) Fresh synchronous mouseleave event timestamp overrides stale lastPtr
+  panel.dispatch('pointermove', { clientX: 892, clientY: 646, timeStamp: 100, target: trigRow });
+  frc.setOpen(false, { reason: 'trigger-hover', event: { clientX: 200, clientY: 200, timeStamp: 120 } });
+  assert.equal(subOpen, false, 'newer mouseleave event outside trigger must close submenu');
+
+  // Reopen, close via outside-press, verify microtask sync() unlocks Base UI inert
+  subOpen = true; subMenu.hidden = false;
+  shell.setAttribute('data-base-ui-inert', ''); shell.style.pointerEvents = 'none';
+  ctrl._scan();
+  frc.setOpen(false, { reason: 'outside-press' });
+  await new Promise((r) => queueMicrotask(r));
+  assert.equal(shell.hasAttribute('data-base-ui-inert'), false, 'outside-press must release data-base-ui-inert');
+  assert.equal(shell.style.pointerEvents, '');
+
+  // 3) Moving onto sibling trigger wakes sibling hover after unlocking inert
+  subOpen = true; subMenu.hidden = false;
+  shell.setAttribute('data-base-ui-inert', ''); shell.style.pointerEvents = 'none';
+  ctrl._scan();
+  pointEl = siblingRow;
+  emitDoc('pointermove', { clientX: 700, clientY: 674, timeStamp: 200, target: docRoot });
+  await new Promise((r) => queueMicrotask(r));
+  assert.equal(subOpen, false);
+  assert.equal(shell.hasAttribute('data-base-ui-inert'), false);
+  assert.deepEqual(sibHoverEvents, ['pointerover', 'mouseover', 'mousemove']);
+
+  // 4) Unmounting submenu via DOM removal triggers urgent scan and unlocks inert
+  subOpen = true; subMenu.hidden = false;
+  shell.setAttribute('data-base-ui-inert', ''); shell.style.pointerEvents = 'none';
+  ctrl._scan();
+  subMenu.remove();
+  moCallback([{ target: panel, removedNodes: [subMenu], addedNodes: [] }]);
+  scheduled.splice(0).forEach((fn) => fn());
+  assert.equal(shell.hasAttribute('data-base-ui-inert'), false, 'submenu DOM removal must release inert');
+
+  // 5) dispose() removes fallback section, style, enhanced marker, and clears trigger tint
+  ctrl.dispose();
+  assert.equal(fallbackSec.isConnected, false, 'dispose must remove fallback section');
+  assert.equal(enhancedGrp.dataset.agyEffEnhanced, undefined, 'dispose must clear enhanced dataset flag');
+  assert.equal(tintedSpan.hasAttribute('data-ces-part'), false, 'dispose must clear trigger-effort attribute');
+  assert.equal(tintedSpan.style.color, '', 'dispose must clear trigger-effort color');
+  assert.equal(head.children.find((c) => c.id === 'ag-codex-effort-slider-styles'), undefined, 'dispose must remove slider style');
+});
+
 test('context_guard suppresses auto-compact during streaming or unsent draft and shows shield when idle above threshold', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'context_guard.js'), 'utf8');
   let factory = null;

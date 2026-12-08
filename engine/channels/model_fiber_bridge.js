@@ -228,82 +228,39 @@
   }
 
   function readFiberContext(el) {
-    let cur = getReactFiber(el);
+    let cur = getReactFiber(el), sc = null, ip = null, op = null, cid = '', hasConv = false, gm = null, orchPref = null;
     if (!cur) return null;
-    let sc = null;
-    let ip = null;
-    let op = null;
-    let cid = '';
-    let hasConv = false;
-    let gm = null;
-    let orchPref = null;
-
     for (let step = 0; cur && step < 500; step++, cur = cur.return) {
       const props = cur.memoizedProps;
       if (!props || typeof props !== 'object') continue;
       const val = props.value;
-      if (!sc && val && typeof val === 'object' && isMapLike(val.effortIndex) && Array.isArray(val.modelOptions)) {
-        sc = val;
-      }
-      if (isFn(props.setIsOpen) && isFn(props.setSelectedModel) && Array.isArray(props.modelOptions)) {
-        if (!ip) ip = props;
-        op = props;
-      }
-      if (!hasConv && ('conversationId' in props) && ('placement' in props)) {
-        hasConv = true;
-        cid = props.conversationId || '';
-      }
-      if (!gm && val && typeof val === 'object' && isFn(val.setModelConfigByLabelForConversation)) {
-        gm = val;
-      }
-      if (!orchPref && val && typeof val === 'object') {
-        try {
-          orchPref = val.getPrefValue?.('orchestratorModel') || val.getState?.()?.getPrefValue?.('orchestratorModel') || null;
-        } catch (e) {}
-      }
+      if (!sc && val && typeof val === 'object' && isMapLike(val.effortIndex) && Array.isArray(val.modelOptions)) sc = val;
+      if (isFn(props.setIsOpen) && isFn(props.setSelectedModel) && Array.isArray(props.modelOptions)) { if (!ip) ip = props; op = props; }
+      if (!hasConv && ('conversationId' in props) && ('placement' in props)) { hasConv = true; cid = props.conversationId || ''; }
+      if (!gm && val && typeof val === 'object' && isFn(val.setModelConfigByLabelForConversation)) gm = val;
+      if (!orchPref && val && typeof val === 'object') { try { orchPref = val.getPrefValue?.('orchestratorModel') || val.getState?.()?.getPrefValue?.('orchestratorModel') || null; } catch (e) {} }
       if (sc && op && hasConv && gm && (orchPref || !sc.orchestratorPlanners?.length)) break;
     }
-
     if (!sc && !ip && !op && !gm) return null;
     const modelOptions = op?.modelOptions || ip?.modelOptions || sc?.modelOptions || gm?.visibleModelConfigs || [];
-    const selectedModel = op?.selectedModel
-      || ip?.selectedModel
-      || sc?.selectedModel
-      || (gm && (hasConv && isFn(gm.getModelConfigForConversation) ? gm.getModelConfigForConversation(cid) : gm.currentModelConfig))
-      || null;
-    const orchPlanners = Array.isArray(sc?.orchestratorPlanners) ? sc.orchestratorPlanners : [];
-    const pickFn = (obj, key) => (obj && isFn(obj[key]) ? obj[key] : null);
-
+    const selectedModel = op?.selectedModel || ip?.selectedModel || sc?.selectedModel || (gm && (hasConv && isFn(gm.getModelConfigForConversation) ? gm.getModelConfigForConversation(cid) : gm.currentModelConfig)) || null;
+    const orchPlanners = Array.isArray(sc?.orchestratorPlanners) ? sc.orchestratorPlanners : [], pickFn = (obj, key) => (obj && isFn(obj[key]) ? obj[key] : null);
     return {
-      effortIndex: normalizeEffortIndex(sc?.effortIndex, modelOptions),
-      modelOptions,
-      selectedModel,
-      orchPlanners,
-      orchIdx: normalizeEffortIndex(sc?.orchestratorPlannerIndex, orchPlanners),
-      orchDef: sc?.orchestratorDefaultPlanner || null,
-      orchPref,
-      orchPick: sc?.orchestratorPick && typeof sc.orchestratorPick === 'object' ? sc.orchestratorPick : null,
-      conversationId: cid,
-      hasConversationSelector: hasConv,
-      setModelConfigByLabelForConversation: pickFn(gm, 'setModelConfigByLabelForConversation'),
-      setCurrentModelConfigByLabel: pickFn(gm, 'setCurrentModelConfigByLabel'),
+      effortIndex: normalizeEffortIndex(sc?.effortIndex, modelOptions), modelOptions, selectedModel, orchPlanners,
+      orchIdx: normalizeEffortIndex(sc?.orchestratorPlannerIndex, orchPlanners), orchDef: sc?.orchestratorDefaultPlanner || null, orchPref,
+      orchPick: sc?.orchestratorPick && typeof sc.orchestratorPick === 'object' ? sc.orchestratorPick : null, conversationId: cid, hasConversationSelector: hasConv,
+      setModelConfigByLabelForConversation: pickFn(gm, 'setModelConfigByLabelForConversation'), setCurrentModelConfigByLabel: pickFn(gm, 'setCurrentModelConfigByLabel'),
       unwrappedSetSelectedModel: pickFn(op, 'setSelectedModel') || pickFn(ip, 'setSelectedModel') || pickFn(sc, 'setSelectedModel'),
-      setIsOpen: pickFn(op, 'setIsOpen') || pickFn(ip, 'setIsOpen') || pickFn(sc, 'setIsOpen'),
-      isOpen: Boolean(op?.open || ip?.open),
+      setIsOpen: pickFn(op, 'setIsOpen') || pickFn(ip, 'setIsOpen') || pickFn(sc, 'setIsOpen'), isOpen: Boolean(op?.open || ip?.open),
     };
   }
-
   function resolveOrchPlanner(ctx, override) {
-    const pk = ctx?.orchPick;
-    const planners = ctx?.orchPlanners;
+    const pk = ctx?.orchPick, planners = ctx?.orchPlanners;
     if (!pk || !isFn(pk.select) || !Array.isArray(planners) || !planners.length) return null;
     const findOpt = (ref) => {
       if (!ref) return null;
       if (typeof ref === 'object' && typeof ref.label === 'string') return ref;
-      for (let i = 0; i < planners.length; i++) {
-        const p = planners[i];
-        if (p && (p.value === ref || p.modelId === ref || p.label === ref)) return p;
-      }
+      for (const p of planners) if (p && (p.value === ref || p.modelId === ref || p.label === ref)) return p;
       return null;
     };
     const def = findOpt(ctx.orchPref) || findOpt(ctx.orchDef) || planners[0] || null;
@@ -337,71 +294,35 @@
 
     if (typeof modelObj?.label === 'string') {
       const parsed = parseModelLabel(modelObj.label);
-      if (parsed && parsed.effort && !parsed.isThinking) {
-        baseName = parsed.base;
-        activeEffort = parsed.effort;
-      } else {
-        baseName = parsed ? parsed.base : modelObj.label;
-      }
+      if (parsed && parsed.effort && !parsed.isThinking) { baseName = parsed.base; activeEffort = parsed.effort; }
+      else baseName = parsed ? parsed.base : modelObj.label;
     }
-
     const byEffort = lookupEffortMap(idx, baseName);
     if (byEffort && byEffort.size >= 2) {
       const sortedKeys = EFFORT_ORDER.filter((k) => byEffort.has(k));
       if (!activeEffort) {
         const memKey = memoryMap && typeof memoryMap.get === 'function' ? memoryMap.get(baseName) : '';
-        if (memKey && byEffort.has(memKey)) {
-          activeEffort = memKey;
-        } else {
+        if (memKey && byEffort.has(memKey)) activeEffort = memKey;
+        else {
           const selParsed = selected && typeof selected.label === 'string' ? parseModelLabel(selected.label) : null;
-          if (selParsed && selParsed.base === baseName && byEffort.has(selParsed.effort)) {
-            activeEffort = selParsed.effort;
-          } else if (byEffort.has('medium')) {
-            activeEffort = 'medium';
-          } else {
-            activeEffort = sortedKeys[0] || '';
-          }
+          if (selParsed && selParsed.base === baseName && byEffort.has(selParsed.effort)) activeEffort = selParsed.effort;
+          else activeEffort = byEffort.has('medium') ? 'medium' : (sortedKeys[0] || '');
         }
       }
-      const levels = sortedKeys.map((k) => ({
-        effort: k,
-        label: EFFORT_LABELS[k] || k,
-        shortLabel: EFFORT_SHORT[k] || EFFORT_LABELS[k] || k,
-        modelOption: byEffort.get(k),
-      }));
-      const currentIndex = Math.max(0, sortedKeys.indexOf(activeEffort));
-      const curKey = sortedKeys[currentIndex] || activeEffort;
+      const levels = sortedKeys.map((k) => ({ effort: k, label: EFFORT_LABELS[k] || k, shortLabel: EFFORT_SHORT[k] || EFFORT_LABELS[k] || k, modelOption: byEffort.get(k) }));
+      const currentIndex = Math.max(0, sortedKeys.indexOf(activeEffort)), curKey = sortedKeys[currentIndex] || activeEffort;
       return {
-        baseName,
-        isOrchestrator: isOrch,
-        orchestratorTunable: orchTunable,
-        isClaude: isClaudeModel(baseName),
-        locked: false,
-        levels,
-        currentIndex,
-        currentEffort: curKey,
-        currentLabel: EFFORT_LABELS[curKey] || curKey,
-        shortLabel: EFFORT_SHORT[curKey] || EFFORT_LABELS[curKey] || curKey,
+        baseName, isOrchestrator: isOrch, orchestratorTunable: orchTunable, isClaude: isClaudeModel(baseName), locked: false, levels, currentIndex,
+        currentEffort: curKey, currentLabel: EFFORT_LABELS[curKey] || curKey, shortLabel: EFFORT_SHORT[curKey] || EFFORT_LABELS[curKey] || curKey,
         modelOption: byEffort.get(curKey) || modelObj,
       };
     }
-
     const sp = modelObj && typeof modelObj.label === 'string' ? parseModelLabel(modelObj.label) : null;
-    const fixedEffort = sp && sp.effort ? sp.effort : 'fixed';
-    const fixedLabel = sp && sp.effortLabel ? sp.effortLabel : 'Fixed';
-    const bn = baseName || modelObj?.label || '';
+    const fixedEffort = sp && sp.effort ? sp.effort : 'fixed', fixedLabel = sp && sp.effortLabel ? sp.effortLabel : 'Fixed', bn = baseName || modelObj?.label || '';
     return {
-      baseName: bn,
-      isOrchestrator: isOrch,
-      orchestratorTunable: false,
-      isClaude: isClaudeModel(bn),
-      locked: true,
+      baseName: bn, isOrchestrator: isOrch, orchestratorTunable: false, isClaude: isClaudeModel(bn), locked: true,
       levels: [{ effort: fixedEffort, label: fixedLabel, shortLabel: EFFORT_SHORT[fixedEffort] || fixedLabel, modelOption: modelObj }],
-      currentIndex: 0,
-      currentEffort: fixedEffort,
-      currentLabel: fixedLabel,
-      shortLabel: EFFORT_SHORT[fixedEffort] || fixedLabel,
-      modelOption: modelObj,
+      currentIndex: 0, currentEffort: fixedEffort, currentLabel: fixedLabel, shortLabel: EFFORT_SHORT[fixedEffort] || fixedLabel, modelOption: modelObj,
     };
   }
 
@@ -409,209 +330,120 @@
     if (!ctx || !targetOption || !targetOption.label) return false;
     const shouldKeep = keepOpen !== false;
     try {
-      if (isOrchPlan && isFn(ctx.orchPick?.select)) {
-        ctx.orchPick.select(targetOption.value);
-        if (shouldKeep) { try { ctx.setIsOpen?.(true); } catch (e) {} }
-        return true;
-      }
-      if (isFn(ctx.setModelConfigByLabelForConversation)) {
-        ctx.setModelConfigByLabelForConversation(targetOption.label, ctx.conversationId, shouldKeep);
-        return true;
-      }
+      if (isOrchPlan && isFn(ctx.orchPick?.select)) { ctx.orchPick.select(targetOption.value); if (shouldKeep) { try { ctx.setIsOpen?.(true); } catch (e) {} } return true; }
+      if (isFn(ctx.setModelConfigByLabelForConversation)) { ctx.setModelConfigByLabelForConversation(targetOption.label, ctx.conversationId, shouldKeep); return true; }
       if (isFn(ctx.unwrappedSetSelectedModel)) {
         const doc = triggerEl?.ownerDocument || (typeof document !== 'undefined' ? document : null);
         const scope = triggerEl?.closest?.('[data-testid="agent-input-box"], [data-testid="conversation-view"]') || null;
         const editor = scope?.querySelector?.('[contenteditable="true"]') || doc?.querySelector?.('[contenteditable="true"]') || null;
         const prevFocus = doc?.activeElement || null;
-        const blockFocus = (ev) => {
-          ev?.stopPropagation?.();
-          try { editor?.blur?.(); } catch (e) {}
-        };
-        editor?.addEventListener?.('focus', blockFocus, true);
-        editor?.addEventListener?.('focusin', blockFocus, true);
+        const blockFocus = (ev) => { ev?.stopPropagation?.(); try { editor?.blur?.(); } catch (e) {} };
+        editor?.addEventListener?.('focus', blockFocus, true); editor?.addEventListener?.('focusin', blockFocus, true);
         try {
           ctx.unwrappedSetSelectedModel(targetOption);
           if (editor && doc?.activeElement === editor) {
             try { editor.blur(); } catch (e) {}
-            if (prevFocus && prevFocus !== editor && isFn(prevFocus.focus)) {
-              try { prevFocus.focus(); } catch (e) {}
-            }
+            if (prevFocus && prevFocus !== editor && isFn(prevFocus.focus)) { try { prevFocus.focus(); } catch (e) {} }
           }
-        } finally {
-          editor?.removeEventListener?.('focus', blockFocus, true);
-          editor?.removeEventListener?.('focusin', blockFocus, true);
-        }
+        } finally { editor?.removeEventListener?.('focus', blockFocus, true); editor?.removeEventListener?.('focusin', blockFocus, true); }
         if (shouldKeep) { try { ctx.setIsOpen?.(true); } catch (e) {} }
         return true;
       }
-      if (isFn(ctx.setCurrentModelConfigByLabel)) {
-        ctx.setCurrentModelConfigByLabel(targetOption.label);
-        return true;
-      }
+      if (isFn(ctx.setCurrentModelConfigByLabel)) { ctx.setCurrentModelConfigByLabel(targetOption.label); return true; }
     } catch (e) {}
     return false;
   }
-
   function closeSubmenuStore(el) {
-    let cur = getReactFiber(el);
-    for (let step = 0; cur && step < 120; step++, cur = cur.return) {
-      const candidates = [cur.memoizedProps?.value, cur.memoizedProps?.store, cur.memoizedState?.memoizedState];
-      for (let i = 0; i < candidates.length; i++) {
-        const c = candidates[i];
+    for (let cur = getReactFiber(el), step = 0; cur && step < 120; step++, cur = cur.return) {
+      for (const c of [cur.memoizedProps?.value, cur.memoizedProps?.store, cur.memoizedState?.memoizedState]) {
         const store = c?.store || c;
-        if (store && isFn(store.setOpen)) {
-          try {
-            store.setOpen(false);
-            return true;
-          } catch (e) {}
-        }
+        if (store && isFn(store.setOpen)) { try { store.setOpen(false); return true; } catch (e) {} }
       }
     }
     return false;
   }
-
+  function hasVisibleNestedSubmenu(doc, panel) {
+    if (!doc || !isFn(doc.querySelectorAll)) return false;
+    const shell = panel?.parentElement || null;
+    for (const m of doc.querySelectorAll('[role="menu"]')) if (m && m !== panel && m !== shell && !m.contains?.(panel) && isElementVisible(m)) return true;
+    return false;
+  }
   function releasePanelInertLock(doc, panel) {
-    if (!doc || !panel) return;
+    if (!doc || !panel || hasVisibleNestedSubmenu(doc, panel)) return;
     const clearNode = (n) => {
       if (!n || !isFn(n.removeAttribute)) return;
       if (n.hasAttribute?.('data-base-ui-inert')) n.removeAttribute('data-base-ui-inert');
       if (n.hasAttribute?.('inert')) n.removeAttribute('inert');
-      if (n.style && n.style.pointerEvents === 'none') n.style.pointerEvents = '';
+      if (n.style?.pointerEvents === 'none') n.style.pointerEvents = '';
     };
     clearNode(panel);
-    for (let p = panel.parentElement, d = 0; p && p !== doc.body && d < 6; p = p.parentElement, d++) {
-      clearNode(p);
-    }
-    try {
-      const inertEls = panel.querySelectorAll('[data-base-ui-inert], [inert]');
-      for (let i = 0; i < inertEls.length; i++) clearNode(inertEls[i]);
-    } catch (e) {}
+    for (let p = panel.parentElement, d = 0; p && p !== doc.body && d < 6; p = p.parentElement, d++) clearNode(p);
+    try { for (const el of panel.querySelectorAll('[data-base-ui-inert], [inert]')) clearNode(el); } catch (e) {}
   }
-
   function isElementVisible(el) {
     if (!el || el.isConnected === false || el.hidden === true) return false;
-    if (el.hasAttribute?.('hidden') || ga(el, 'aria-hidden') === 'true' || ga(el, 'data-state') === 'closed') return false;
-    if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return false;
-    return true;
+    if (el.hasAttribute?.('hidden') || el.hasAttribute?.('data-closed') || ga(el, 'aria-hidden') === 'true' || ga(el, 'data-state') === 'closed') return false;
+    return !(el.style && (el.style.display === 'none' || el.style.visibility === 'hidden'));
   }
-
   function findOpenModelPanel(doc) {
     const d = doc || (typeof document !== 'undefined' ? document : null);
     if (!d || !isFn(d.querySelectorAll)) return d?.querySelector?.(PANEL_SEL) || null;
-    const list = d.querySelectorAll(PANEL_SEL);
-    let fallback = null;
+    const list = d.querySelectorAll(PANEL_SEL); let fallback = null;
     for (let i = list.length - 1; i >= 0; i--) {
-      const p = list[i];
-      if (!isElementVisible(p)) continue;
+      const p = list[i]; if (!isElementVisible(p)) continue;
       if (!fallback) fallback = p;
       if (p.querySelector?.(PANEL_ITEMS_SEL)) return p;
     }
     return fallback;
   }
-
   function findMainTriggers(doc) {
     const d = doc || (typeof document !== 'undefined' ? document : null);
     if (!d || !isFn(d.querySelectorAll)) return [];
     const out = [];
-    const list = d.querySelectorAll(TRIG_SEL);
-    for (let i = 0; i < list.length; i++) {
-      const btn = list[i];
-      if (!btn || btn.closest?.(SUB_CONV_SEL)) continue;
-      out.push(btn);
-    }
+    for (const btn of d.querySelectorAll(TRIG_SEL)) if (btn && !btn.closest?.(SUB_CONV_SEL)) out.push(btn);
     return out;
   }
-
   function resolveActiveTrigger(doc, openPanel) {
     const list = findMainTriggers(doc);
-    if (!list.length) return null;
-    if (list.length === 1) return list[0];
-    const vis = list.filter(isElementVisible);
-    const pool = vis.length ? vis : list;
-    for (let i = 0; i < pool.length; i++) {
-      if (ga(pool[i], 'aria-expanded') === 'true' || ga(pool[i], 'data-state') === 'open') return pool[i];
-    }
-    if (openPanel) {
-      const pCid = readFiberContext(openPanel)?.conversationId;
-      if (pCid) {
-        for (let i = 0; i < pool.length; i++) {
-          if (readFiberContext(pool[i])?.conversationId === pCid) return pool[i];
-        }
-      }
-    }
+    if (list.length <= 1) return list[0] || null;
+    const vis = list.filter(isElementVisible), pool = vis.length ? vis : list;
+    for (const el of pool) if (ga(el, 'aria-expanded') === 'true' || ga(el, 'data-state') === 'open') return el;
+    const pCid = openPanel ? readFiberContext(openPanel)?.conversationId : '';
+    if (pCid) for (const el of pool) if (readFiberContext(el)?.conversationId === pCid) return el;
     return pool[0];
   }
-
   function readMemoryStore() {
-    const models = new Map();
-    const orch = new Map();
+    const models = new Map(), orch = new Map();
     try {
-      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(MEM_KEY) : null;
-      if (!raw) return { models, orch };
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse((typeof localStorage !== 'undefined' ? localStorage.getItem(MEM_KEY) : null) || 'null');
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { models, orch };
       const loadMap = (src, dst) => {
         if (!src || typeof src !== 'object' || Array.isArray(src)) return;
         for (const [k, v] of Object.entries(src)) {
           if (!k || FORBIDDEN_KEYS.has(k) || typeof v !== 'string') continue;
-          const nk = normalizeEffortKey(v);
-          if (nk && EFFORT_ORDER.includes(nk)) dst.set(k, nk);
+          const nk = normalizeEffortKey(v); if (nk && EFFORT_ORDER.includes(nk)) dst.set(k, nk);
           if (dst.size >= MAX_MEM_ENTRIES) break;
         }
       };
-      if (parsed.v === 2) {
-        loadMap(parsed.models, models);
-        loadMap(parsed.orch, orch);
-      } else {
-        loadMap(parsed, models);
-      }
+      if (parsed.v === 2) { loadMap(parsed.models, models); loadMap(parsed.orch, orch); } else loadMap(parsed, models);
     } catch (e) {}
     return { models, orch };
   }
-
   function writeMemoryStore(modelsMap, orchMap) {
     try {
       if (typeof localStorage === 'undefined') return;
       const toObj = (m) => {
         const obj = {};
-        const entries = Array.from(m.entries()).slice(-MAX_MEM_ENTRIES);
-        for (let i = 0; i < entries.length; i++) {
-          const [k, v] = entries[i];
-          if (k && !FORBIDDEN_KEYS.has(k) && EFFORT_ORDER.includes(v)) obj[k] = v;
-        }
+        for (const [k, v] of Array.from(m.entries()).slice(-MAX_MEM_ENTRIES)) if (k && !FORBIDDEN_KEYS.has(k) && EFFORT_ORDER.includes(v)) obj[k] = v;
         return obj;
       };
       localStorage.setItem(MEM_KEY, JSON.stringify({ v: 2, models: toObj(modelsMap), orch: toObj(orchMap) }));
     } catch (e) {}
   }
-
   const api = Object.freeze({
-    __v: 3,
-    EFFORT_ORDER,
-    EFFORT_LABELS,
-    EFFORT_SHORT,
-    PANE_SEL,
-    TRIG_SEL,
-    PANEL_SEL,
-    normalizeEffortKey,
-    parseModelLabel,
-    isClaudeModel,
-    isOrchestratorModel,
-    effortColorFor,
-    getReactFiber,
-    readFiberContext,
-    resolveOrchPlanner,
-    resolveEffortProfile,
-    commitOption,
-    closeSubmenuStore,
-    releasePanelInertLock,
-    isElementVisible,
-    findOpenModelPanel,
-    findMainTriggers,
-    resolveActiveTrigger,
-    readMemoryStore,
-    writeMemoryStore,
-    slug,
+    __v: 3, EFFORT_ORDER, EFFORT_LABELS, EFFORT_SHORT, PANE_SEL, TRIG_SEL, PANEL_SEL, normalizeEffortKey, parseModelLabel, isClaudeModel, isOrchestratorModel,
+    effortColorFor, getReactFiber, readFiberContext, resolveOrchPlanner, resolveEffortProfile, commitOption, closeSubmenuStore, hasVisibleNestedSubmenu,
+    releasePanelInertLock, isElementVisible, findOpenModelPanel, findMainTriggers, resolveActiveTrigger, readMemoryStore, writeMemoryStore, slug,
   });
 
   root.__AGY_MODEL_FIBER__ = api;
