@@ -19,6 +19,7 @@
     let disposed = false;
     let menuEl = null;
     const ac = new AbortController();
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function' ? root.__AGY_TR__(en, vi) : (root.__AGY_LANG__ === 'vi' ? vi : en));
 
     function ensureStyle() {
       if (!document.getElementById(STYLE_ID)) {
@@ -87,7 +88,6 @@
         menu.appendChild(btn);
       };
 
-      const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
       if (sel) {
         addItem(tr('Copy selection', 'Copy đoạn đã chọn'), 'Ctrl+C', () => {
           try { navigator.clipboard?.writeText(sel); } catch (e) {}

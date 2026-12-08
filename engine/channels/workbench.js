@@ -36,6 +36,8 @@
     let unsubBus = null;
     const ac = new AbortController();
     const IGNORED_MUTATION_SEL = '[data-side-panel-body="true"], [data-agy-owned="1"], .monaco-editor, .xterm, #agy-quota-sidebar-card, #agy-quota-titlebar-pill, #agy-quota-popover';
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function' ? root.__AGY_TR__(en, vi) : (root.__AGY_LANG__ === 'vi' ? vi : en));
+    const outlineTitle = () => tr('Prompt Outline (Alt+Up / Alt+Down to navigate turns)', 'Prompt Outline (Alt+Up / Alt+Down để chuyển lượt)');
 
     function countLinesFast(text) {
       if (!text) return 1;
@@ -69,7 +71,6 @@
         const bar = document.createElement('div');
         bar.className = 'agy-wb-code-bar';
         bar.setAttribute('data-agy-owned', '1');
-        const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
         const info = document.createElement('span');
         info.dataset.lines = String(lines);
         info.textContent = `${lines} ${tr('lines', 'dòng')}`;
@@ -145,7 +146,6 @@
 
       const hdr = document.createElement('div');
       hdr.className = 'agy-wb-outline-hdr';
-      const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
       const search = document.createElement('input');
       search.type = 'search';
       search.className = 'agy-wb-outline-search';
@@ -212,9 +212,7 @@
         outlineBtn.className = 'agy-wb-outline-btn';
         outlineBtn.setAttribute('data-agy-owned', '1');
         outlineBtn.textContent = 'Outline';
-        outlineBtn.title = root.__AGY_LANG__ === 'vi'
-          ? 'Prompt Outline (Alt+Up / Alt+Down để chuyển lượt)'
-          : 'Prompt Outline (Alt+Up / Alt+Down to navigate turns)';
+        outlineBtn.title = outlineTitle();
         outlineBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           toggleOutline();
@@ -306,18 +304,15 @@
         return;
       }
       if (outlineBtn) {
-        outlineBtn.title = root.__AGY_LANG__ === 'vi'
-          ? 'Prompt Outline (Alt+Up / Alt+Down để chuyển lượt)'
-          : 'Prompt Outline (Alt+Up / Alt+Down to navigate turns)';
+        outlineBtn.title = outlineTitle();
       }
       document.querySelectorAll('.agy-wb-code-bar').forEach((bar) => {
-        const isVi = root.__AGY_LANG__ === 'vi';
         const pre = bar.parentElement;
         const folded = pre && pre.getAttribute('data-agy-folded') === '1';
         const info = bar.querySelector('span[data-lines]');
-        if (info) info.textContent = `${info.dataset.lines} ${isVi ? 'dòng' : 'lines'}`;
+        if (info) info.textContent = `${info.dataset.lines} ${tr('lines', 'dòng')}`;
         const btn = bar.querySelector('.agy-wb-fold-btn[data-lines]');
-        if (btn) btn.textContent = `${folded ? (isVi ? 'Mở rộng' : 'Expand') : (isVi ? 'Thu gọn' : 'Fold')} (${btn.dataset.lines}L)`;
+        if (btn) btn.textContent = `${tr(folded ? 'Expand' : 'Fold', folded ? 'Mở rộng' : 'Thu gọn')} (${btn.dataset.lines}L)`;
       });
       pendingIframeSync = true;
       scheduleScan();

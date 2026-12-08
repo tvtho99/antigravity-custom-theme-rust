@@ -62,6 +62,12 @@
     let mountedPinBtn = null;
     const expandedShowMore = new WeakSet();
     const ac = new AbortController();
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function'
+      ? root.__AGY_TR__(en, vi, cfg.language)
+      : ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en));
+    const pinTitle = () => (cfg.pinOverview
+      ? tr('Unpin Overview panel', 'Bỏ ghim bảng Overview')
+      : tr('Pin Overview in narrow windows', 'Ghim Overview khi cửa sổ hẹp'));
 
     function ensureStyle() {
       if (!document.getElementById(STYLE_ID)) {
@@ -136,11 +142,8 @@
 
       const pinBtn = document.getElementById(PIN_BTN_ID);
       if (pinBtn) {
-        const isVi = (cfg.language || root.__AGY_LANG__) === 'vi';
         pinBtn.setAttribute('aria-pressed', cfg.pinOverview ? 'true' : 'false');
-        pinBtn.title = cfg.pinOverview
-          ? (isVi ? 'Bỏ ghim bảng Overview' : 'Unpin Overview panel')
-          : (isVi ? 'Ghim Overview khi cửa sổ hẹp' : 'Pin Overview in narrow windows');
+        pinBtn.title = pinTitle();
       }
     }
 
@@ -156,11 +159,8 @@
       btn.type = 'button';
       btn.className = 'agy-ov-pin-btn';
       btn.setAttribute('data-agy-owned', '1');
-      const isVi = (cfg.language || root.__AGY_LANG__) === 'vi';
       btn.setAttribute('aria-pressed', cfg.pinOverview ? 'true' : 'false');
-      btn.title = cfg.pinOverview
-        ? (isVi ? 'Bỏ ghim bảng Overview' : 'Unpin Overview panel')
-        : (isVi ? 'Ghim Overview khi cửa sổ hẹp' : 'Pin Overview in narrow windows');
+      btn.title = pinTitle();
       btn.textContent = '📌';
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();

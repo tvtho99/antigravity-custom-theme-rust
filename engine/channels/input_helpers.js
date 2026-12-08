@@ -170,6 +170,9 @@
     };
     const syntheticDrops = new WeakSet();
     const ac = new AbortController();
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function'
+      ? root.__AGY_TR__(en, vi, cfg.language)
+      : ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en));
 
     function handleSshPaste(ev) {
       if (!cfg.sshCommandPaste) return false;
@@ -199,10 +202,9 @@
         status.style.cssText = 'font-size:12px;color:#94a3b8;margin-top:6px;';
         dialog.appendChild(status);
       }
-      const isVi = () => (cfg.language || root.__AGY_LANG__) === 'vi';
       status.textContent = dest
-        ? (isVi() ? `Đã tách đích SSH: ${dest}` : `SSH destination parsed: ${dest}`)
-        : (isVi() ? 'Định dạng lệnh ssh chưa hỗ trợ. Dùng: ssh -p PORT user@host' : 'Unsupported ssh command format. Use: ssh -p PORT user@host');
+        ? tr(`SSH destination parsed: ${dest}`, `Đã tách đích SSH: ${dest}`)
+        : tr('Unsupported ssh command format. Use: ssh -p PORT user@host', 'Định dạng lệnh ssh chưa hỗ trợ. Dùng: ssh -p PORT user@host');
       return true;
     }
 
@@ -216,9 +218,7 @@
         if (res && res.ok && res.path) {
           insertTextIntoEditable(editable, ` ${res.uri || res.path} `);
           const kb = Math.round((res.bytes || text.length) / 1024);
-          showToast((cfg.language || root.__AGY_LANG__) === 'vi'
-            ? `Đã lưu đoạn dán dài (${kb} KB) -> ${res.filename}`
-            : `Saved long paste (${kb} KB) -> ${res.filename}`);
+          showToast(tr(`Saved long paste (${kb} KB) -> ${res.filename}`, `Đã lưu đoạn dán dài (${kb} KB) -> ${res.filename}`));
           return;
         }
       } catch (e) {}
@@ -317,9 +317,7 @@
           composer.dispatchEvent(replay);
         } catch (e) {}
       }
-      showToast((cfg.language || root.__AGY_LANG__) === 'vi'
-        ? `Đã chèn tham chiếu cho ${oversized.length} file lớn (>20 MB)`
-        : `Inserted file reference for ${oversized.length} large file(s) (>20 MB)`);
+      showToast(tr(`Inserted file reference for ${oversized.length} large file(s) (>20 MB)`, `Đã chèn tham chiếu cho ${oversized.length} file lớn (>20 MB)`));
     }
 
     function applyConfig(next) {

@@ -322,7 +322,7 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut prelude = String::new();
-    for rel in ["dom_bus.js", "host_selectors.js"] {
+    for rel in ["dom_bus.js", "host_selectors.js", "studio_meta.js", "studio_interactive.js"] {
         let p = engine_dir.join(rel);
         if p.is_file() {
             let src = String::from_utf8(read_bounded_file(&p, 256 * 1024)?)?;

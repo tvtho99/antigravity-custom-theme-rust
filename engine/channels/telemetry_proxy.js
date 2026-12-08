@@ -1,7 +1,8 @@
 /* Antigravity Pure-Rust Theme Engine — Read-Only Renderer Fiber LS-RPC Proxy (2.34–2.38+, Clean-Room MIT) */
 (function (root) {
   'use strict';
-  if (!root || root.__AGY_LS_PROXY__) return;
+  const existing = root?.__AGY_LS_PROXY__ || (typeof window !== 'undefined' ? window?.__AGY_LS_PROXY__ : null);
+  if (!root || (existing && !existing._agyLsProxy && !String(existing).includes('disallowed_method'))) return;
 
   const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const ALLOWED = new Set([
@@ -412,6 +413,7 @@
     return { ok: false, error: 'unsupported_method' };
   }
 
+  invoke._agyLsProxy = 1;
   root.__AGY_LS_PROXY__ = invoke;
   if (typeof window !== 'undefined' && window && window !== root) window.__AGY_LS_PROXY__ = invoke;
   if (typeof module === 'object' && module.exports) module.exports = invoke;

@@ -29,6 +29,7 @@
     let slosh = 0.4;
     let accentColor = '#38bdf8';
     const ac = new AbortController();
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function' ? root.__AGY_TR__(en, vi) : (root.__AGY_LANG__ === 'vi' ? vi : en));
 
     function ensureStyle() {
       if (!document.getElementById(STYLE_ID)) {
@@ -164,7 +165,7 @@
       if (!groups.length) {
         const empty = document.createElement('div');
         empty.style.cssText = 'margin-top:8px;color:#94a3b8;font-size:11.5px;';
-        empty.textContent = root.__AGY_LANG__ === 'vi' ? 'Đang chờ đồng bộ Quota HUD...' : 'Waiting for Quota HUD sync...';
+        empty.textContent = tr('Waiting for Quota HUD sync...', 'Đang chờ đồng bộ Quota HUD...');
         pop.appendChild(empty);
       } else {
         for (const g of groups.slice(0, 4)) {
@@ -202,9 +203,6 @@
         btnEl.id = VIAL_ID;
         btnEl.type = 'button';
         btnEl.setAttribute('data-agy-owned', '1');
-        btnEl.title = root.__AGY_LANG__ === 'vi'
-          ? '512K Context & Quota Vial (bấm để xem)'
-          : '512K Context & Quota Vial (click to inspect)';
         canvas = document.createElement('canvas');
         canvas.width = 28;
         canvas.height = 48;
@@ -220,9 +218,7 @@
         document.body.appendChild(btnEl);
       }
       if (btnEl) {
-        btnEl.title = root.__AGY_LANG__ === 'vi'
-          ? '512K Context & Quota Vial (bấm để xem)'
-          : '512K Context & Quota Vial (click to inspect)';
+        btnEl.title = tr('512K Context & Quota Vial (click to inspect)', '512K Context & Quota Vial (bấm để xem)');
       }
       nudgeVial(0.9);
     }

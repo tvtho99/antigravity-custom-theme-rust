@@ -33,6 +33,7 @@
     let cdPct = 0;
 
     const ac = new AbortController();
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function' ? root.__AGY_TR__(en, vi) : (root.__AGY_LANG__ === 'vi' ? vi : en));
     const snoozeUntilByCid = new Map();
     const lastSentByCid = new Map();
 
@@ -95,7 +96,6 @@
       }
     }
 
-    const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
     let snoozeBtnEl = null;
     let cancelBtnEl = null;
 

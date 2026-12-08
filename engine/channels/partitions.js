@@ -23,6 +23,7 @@
     let state = { version: 1, partitions: [], projectToPartition: {}, expandedProjects: {} };
     let container = null;
     let scanTimer = 0;
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function' ? root.__AGY_TR__(en, vi) : (root.__AGY_LANG__ === 'vi' ? vi : en));
 
     function ensureStyle() {
       if (!document.getElementById(STYLE_ID)) {
@@ -82,7 +83,6 @@
       }
       container.textContent = '';
 
-      const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
       const hdr = document.createElement('div');
       hdr.className = 'agy-part-hdr';
       const title = document.createElement('span');

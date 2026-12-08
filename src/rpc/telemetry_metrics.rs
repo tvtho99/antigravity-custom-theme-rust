@@ -364,9 +364,7 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
         let belongs_to_turn = match last_user_idx {
             Some(u) if !step_indices.is_empty() => {
                 let after = step_indices.iter().any(|&si| si > u);
-                if after {
-                    in_current_turn = true;
-                }
+                in_current_turn = after;
                 after
             }
             Some(_) => in_current_turn,
@@ -1022,6 +1020,26 @@ mod tests {
         assert_eq!(m2_live["currentTurn"]["uncachedTokens"].as_u64(), Some(2_700));
         assert_eq!(m2_live["currentTurn"]["cacheWriteTokens"].as_u64(), Some(100));
         assert_eq!(m2_live["currentTurn"]["requests"].as_u64(), Some(2));
+
+        // Out-of-order pre-turn GM with empty trailing GM does not stick in_current_turn=true
+        let out_of_order = json!({
+            "trajectory": {
+                "steps": [
+                    { "type": 14, "stepCase": "userInput" },
+                    { "type": 15, "stepCase": "plannerResponse" },
+                    { "type": 14, "stepCase": "userInput" },
+                    { "type": 15, "stepCase": "plannerResponse" }
+                ],
+                "generatorMetadata": [
+                    base_gm("turn2", vec![3], "100", "900", "0", "50"),
+                    base_gm("late-turn1", vec![1], "200", "1000", "0", "100"),
+                    base_gm("trailing-turn1", vec![], "300", "1100", "0", "150")
+                ]
+            }
+        });
+        let moo = compute_trajectory_metrics(&out_of_order);
+        assert_eq!(moo["turnTokens"].as_u64(), Some(1_050));
+        assert_eq!(moo["currentTurn"]["requests"].as_u64(), Some(1));
     }
 
     #[test]

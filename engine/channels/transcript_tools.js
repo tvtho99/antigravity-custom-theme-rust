@@ -48,6 +48,9 @@
     let modalEl = null;
     let searchTimer = 0;
     const ac = new AbortController();
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function'
+      ? root.__AGY_TR__(en, vi, cfg.language)
+      : ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en));
 
     function ensureStyle() {
       if (!document.getElementById(STYLE_ID)) {
@@ -122,8 +125,6 @@
         container.appendChild(document.createTextNode(chars.slice(start + len).join('')));
       }
     }
-
-    const tr = (en, vi) => ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en);
 
     function openSearch(initialQuery = '') {
       if (disposed || !cfg.transcriptSearch) return;

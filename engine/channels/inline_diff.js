@@ -20,6 +20,7 @@
   function createInlineDiffController() {
     let disposed = false;
     const ac = new AbortController();
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function' ? root.__AGY_TR__(en, vi) : (root.__AGY_LANG__ === 'vi' ? vi : en));
 
     function ensureStyle() {
       if (!document.getElementById(STYLE_ID)) {
@@ -59,7 +60,7 @@
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'agy-idiff-close';
-      closeBtn.textContent = root.__AGY_LANG__ === 'vi' ? 'Đóng' : 'Close';
+      closeBtn.textContent = tr('Close', 'Đóng');
       closeBtn.addEventListener('click', () => box.remove());
       hdr.appendChild(title);
       hdr.appendChild(closeBtn);
@@ -75,9 +76,7 @@
       } else if (!diffText || !diffText.trim()) {
         const msg = document.createElement('div');
         msg.style.cssText = 'padding:10px;color:#94a3b8;font-family:system-ui,sans-serif;';
-        msg.textContent = root.__AGY_LANG__ === 'vi'
-          ? 'Không tìm thấy diff chưa commit cho tệp này.'
-          : 'No uncommitted diff lines found for this file.';
+        msg.textContent = tr('No uncommitted diff lines found for this file.', 'Không tìm thấy diff chưa commit cho tệp này.');
         body.appendChild(msg);
       } else {
         const lines = diffText.replace(/\r\n/g, '\n').split('\n').slice(0, 600);

@@ -43,6 +43,7 @@
     let holdTimer = 0;
     let modalEl = null;
     const ac = new AbortController();
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function' ? root.__AGY_TR__(en, vi) : (root.__AGY_LANG__ === 'vi' ? vi : en));
 
     function ensureStyle() {
       if (!document.getElementById(STYLE_ID)) {
@@ -136,7 +137,6 @@
       const hdr = document.createElement('div');
       hdr.className = 'agy-p2d-hdr';
       const leftHdr = document.createElement('div');
-      const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
       const ttl = document.createElement('div');
       ttl.style.cssText = 'font-size:15px;font-weight:700;';
       ttl.textContent = '2D Periodic Model Picker';

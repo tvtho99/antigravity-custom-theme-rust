@@ -8,25 +8,8 @@
   const POP_Z_INDEX = 2147483647;
   const POP_GAP_PX = 10;
   const POP_MARGIN_PX = 12;
-  const POP_HOST_BASE_STYLE = [
-    'position:fixed',
-    'inset:auto',
-    'margin:0',
-    'padding:0',
-    'border:0',
-    'outline:none',
-    'background:transparent',
-    'color:inherit',
-    'overflow:visible',
-    'width:auto',
-    'height:auto',
-    'max-width:none',
-    'max-height:none',
-    `z-index:${POP_Z_INDEX}`,
-    'display:none',
-    'pointer-events:none',
-    'box-sizing:border-box',
-  ].join(';') + ';';
+  const POP_HOST_BASE_STYLE = `position:fixed;inset:auto;margin:0;padding:0;border:0;outline:none;background:transparent;color:inherit;overflow:visible;width:auto;height:auto;max-width:none;max-height:none;z-index:${POP_Z_INDEX};display:none;pointer-events:none;box-sizing:border-box;`;
+  const FONT_STYLE = 'font-family:system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums;';
   const FOOTER_SEL = '.agy-composer-footer, [data-testid="composer-footer"], [data-testid="agent-input-footer"], [data-testid="input-box-bottom-toolbar"]';
   const HOME_SEL = '.agy-home, [data-testid="home-greeting"]';
   const STOP_SEL = '[data-testid="input-cancel-button"], [data-testid="stop-button"], [data-testid="cancel-button"], [data-testid="stop-generation-button"]';
@@ -37,7 +20,7 @@
   const HYSTERESIS_PX = 12;
 
   const BAR_CSS = [
-    ':host{position:relative;display:inline-flex;align-items:center;margin-left:auto;margin-right:6px;font-family:system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums;z-index:20;flex-shrink:0;}',
+    `:host{position:relative;display:inline-flex;align-items:center;margin-left:auto;margin-right:6px;${FONT_STYLE}z-index:20;flex-shrink:0;}`,
     '.bar{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 6px;border-radius:999px;background:var(--agy-tb-bg,rgba(15,17,24,0.72));border:1px solid var(--agy-tb-border,rgba(255,255,255,0.12));color:var(--agy-tb-fg,#e4e4e7);font-size:10.5px;line-height:1;user-select:none;transition:border-color 140ms ease,background-color 140ms ease;}',
     '.bar:hover{border-color:var(--agy-tb-border-hi,rgba(255,255,255,0.26));}',
     '.chip{appearance:none;border:0;background:transparent;color:inherit;padding:2px 4px;border-radius:6px;display:inline-flex;align-items:center;gap:3.5px;font:inherit;cursor:pointer;white-space:nowrap;transition:background-color 110ms ease;}',
@@ -66,11 +49,11 @@
 
   /* Top-layer fixed portal stylesheet (escapes composer/mascot/beam stacking contexts) */
   const POP_CSS = [
-    `:host{position:fixed;inset:auto;margin:0;padding:0;border:0;outline:none;background:transparent;color:inherit;overflow:visible;width:auto;height:auto;max-width:none;max-height:none;font-family:system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums;z-index:${POP_Z_INDEX};display:none;pointer-events:none;box-sizing:border-box;}`,
+    `:host{${POP_HOST_BASE_STYLE}${FONT_STYLE}}`,
     ':host([data-open="1"]){display:block;pointer-events:auto;}',
     ':host(:popover-open){display:block;pointer-events:auto;inset:auto;margin:0;padding:0;border:0;background:transparent;overflow:visible;}',
     ':host::backdrop{background:transparent;pointer-events:none;}',
-    '.pop{position:relative;box-sizing:border-box;width:358px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow-y:auto;scrollbar-width:thin;padding:11px 12px;border-radius:13px;background:var(--agy-tb-pop-bg,rgba(14,16,23,0.96));border:1px solid var(--agy-tb-border,rgba(255,255,255,0.14));box-shadow:0 18px 46px rgba(0,0,0,0.68);color:var(--agy-tb-fg,#f4f4f5);font-family:system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums;display:none;flex-direction:column;gap:9px;}',
+    `.pop{position:relative;box-sizing:border-box;width:358px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow-y:auto;scrollbar-width:thin;padding:11px 12px;border-radius:13px;background:var(--agy-tb-pop-bg,rgba(14,16,23,0.96));border:1px solid var(--agy-tb-border,rgba(255,255,255,0.14));box-shadow:0 18px 46px rgba(0,0,0,0.68);color:var(--agy-tb-fg,#f4f4f5);${FONT_STYLE}display:none;flex-direction:column;gap:9px;}`,
     '.pop[data-open="1"]{display:flex;}',
     '.pop-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,0.08);}',
     '.pop-title{font-size:12px;font-weight:700;letter-spacing:0.02em;}',
@@ -259,12 +242,20 @@
     let sharedGroups = readLegacyQuotaGroups();
     let sharedQuotaUpdatedAt = 0;
 
-    function mk(tag, cls, text) {
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function'
+      ? root.__AGY_TR__(en, vi, cfg.language)
+      : ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en));
+    const mk = (tag, cls, text) => {
       const el = document.createElement(tag);
       if (cls) el.className = cls;
       if (text !== undefined) el.textContent = text;
       return el;
-    }
+    };
+    const mkBtn = (cls, text) => {
+      const btn = mk('button', cls, text);
+      btn.type = 'button';
+      return btn;
+    };
 
     function applyHostThemeVars(hostEl) {
       const accent = cfg.themePrimary || '#38bdf8';
@@ -334,8 +325,7 @@
       const bar = mk('div', 'bar');
       bar.setAttribute('data-t', '0');
 
-      const qChip = mk('button', 'chip chip-quota');
-      qChip.type = 'button';
+      const qChip = mkBtn('chip chip-quota');
       const qLbl = mk('span', 'lbl lbl-opt', '5H');
       const qVal = mk('span', 'val', '—');
       const qSep2 = mk('span', 'lbl lbl-opt', '');
@@ -344,15 +334,13 @@
 
       const sep1 = mk('span', 'sep sep-quota');
 
-      const spdChip = mk('button', 'chip chip-speed');
-      spdChip.type = 'button';
+      const spdChip = mkBtn('chip chip-speed');
       const spdDot = mk('span', 'dot');
       const spdVal = mk('span', 'val', '—');
       const spdUnit = mk('span', 'lbl lbl-opt', 'tok/s');
       spdChip.append(spdDot, spdVal, spdUnit);
 
-      const ttftChip = mk('button', 'chip chip-ttft');
-      ttftChip.type = 'button';
+      const ttftChip = mkBtn('chip chip-ttft');
       ttftChip.style.display = cfg.telemetryShowTtft ? 'inline-flex' : 'none';
       const ttftLbl = mk('span', 'lbl lbl-opt', 'TTFT');
       const ttftVal = mk('span', 'val', '—');
@@ -360,24 +348,21 @@
 
       const sep2 = mk('span', 'sep sep-speed');
 
-      const tokChip = mk('button', 'chip chip-tok');
-      tokChip.type = 'button';
+      const tokChip = mkBtn('chip chip-tok');
       const tokVal = mk('span', 'val', '—');
       const tokUnit = mk('span', 'lbl lbl-opt', 'tok');
       tokChip.append(tokVal, tokUnit);
 
       const sepTok = mk('span', 'sep sep-tok');
 
-      const cacheChip = mk('button', 'chip chip-cache');
-      cacheChip.type = 'button';
+      const cacheChip = mkBtn('chip chip-cache');
       const cacheLbl = mk('span', 'lbl lbl-opt', 'Cache');
       const cacheVal = mk('span', 'val', '—');
       cacheChip.append(cacheLbl, cacheVal);
 
       const sep3 = mk('span', 'sep sep-cache');
 
-      const ctxChip = mk('button', 'chip chip-ctx');
-      ctxChip.type = 'button';
+      const ctxChip = mkBtn('chip chip-ctx');
       const cap = mk('span', 'cap');
       const capFill = mk('span', 'cap-fill');
       cap.appendChild(capFill);
@@ -385,8 +370,6 @@
       ctxChip.append(cap, ctxVal);
 
       bar.append(qChip, sep1, spdChip, ttftChip, sep2, tokChip, sepTok, cacheChip, sep3, ctxChip);
-
-      const tr = (en, vi) => ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en);
 
       // Anchored Popover
       const pop = mk('div', 'pop');
@@ -396,10 +379,8 @@
       const popMeta = mk('div', 'pop-meta', tr('Live LS metrics', 'Thông số LS trực tiếp'));
       popLeft.append(popTitle, popMeta);
       const popActions = mk('div', 'pop-actions');
-      const syncBtn = mk('button', 'btn-sm', 'Sync');
-      syncBtn.type = 'button';
-      const vialToggleBtn = mk('button', 'btn-sm', cfg.telemetryVialMode === 'vial' ? 'Bar' : 'Vial');
-      vialToggleBtn.type = 'button';
+      const syncBtn = mkBtn('btn-sm', 'Sync');
+      const vialToggleBtn = mkBtn('btn-sm', cfg.telemetryVialMode === 'vial' ? 'Bar' : 'Vial');
       popActions.append(vialToggleBtn, syncBtn);
       popHdr.append(popLeft, popActions);
 
@@ -460,8 +441,7 @@
       const ctxBar = mk('div', 'q-bar');
       const ctxBarFill = mk('div', 'q-fill');
       ctxBar.appendChild(ctxBarFill);
-      const compactBtn = mk('button', 'compact-btn', tr('Run /compact', 'Chạy /compact'));
-      compactBtn.type = 'button';
+      const compactBtn = mkBtn('compact-btn', tr('Run /compact', 'Chạy /compact'));
       compactBtn.style.display = 'none';
       compactBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -841,6 +821,15 @@
         }
       }
 
+      function syncTokChipTitle(sp) {
+        const ct = sp?.currentTurn || null;
+        const turnTok = typeof sp?.turnTokens === 'number' ? sp.turnTokens : ct?.totalTokens;
+        tokChip.title = typeof turnTok === 'number' && ct
+          ? `${tr('Turn', 'Lượt')} #${ct.turnIndex || 1}: ${Math.round(turnTok).toLocaleString()} tok (In ${fmtTok(ct.uncachedTokens)} / Cache ${fmtTok(ct.cachedTokens)} / Out ${fmtTok(ct.outputTokens)})`
+          : tr('Current turn total tokens', 'Tổng token lượt này');
+        return { ct, turnTok };
+      }
+
       function renderChips(snap) {
         lastSnapshot = snap;
         const streaming = isElementStreaming(footerEl);
@@ -884,12 +873,8 @@
         ttftChip.style.display = cfg.telemetryShowTtft ? 'inline-flex' : 'none';
         ttftVal.textContent = fmtSec(sp?.ttftSeconds);
 
-        const ct = sp?.currentTurn || null;
-        const turnTok = typeof sp?.turnTokens === 'number' ? sp.turnTokens : ct?.totalTokens;
+        const { turnTok } = syncTokChipTitle(sp);
         tokVal.textContent = fmtTok(turnTok);
-        tokChip.title = typeof turnTok === 'number' && ct
-          ? `${tr('Turn', 'Lượt')} #${ct.turnIndex || 1}: ${Math.round(turnTok).toLocaleString()} tok (In ${fmtTok(ct.uncachedTokens)} / Cache ${fmtTok(ct.cachedTokens)} / Out ${fmtTok(ct.outputTokens)})`
-          : tr('Current turn total tokens', 'Tổng token lượt này');
 
         const hit = sp?.cache?.latestHitRate ?? sp?.cache?.hitRate;
         cacheVal.textContent = fmtPct(hit);
@@ -991,6 +976,10 @@
         },
         renderChips,
         renderPopover,
+        refreshLanguage() {
+          syncTokChipTitle(lastSnapshot?.speed);
+          renderPopover();
+        },
         dispose() {
           clearHoverTimer();
           pinned = false;
@@ -1246,7 +1235,10 @@
       for (const inst of instances.values()) {
         inst.applyThemeVars();
         inst.syncVialToggle();
-        if (langChanged && typeof inst.renderPopover === 'function') inst.renderPopover();
+        if (langChanged) {
+          if (typeof inst.refreshLanguage === 'function') inst.refreshLanguage();
+          else if (typeof inst.renderPopover === 'function') inst.renderPopover();
+        }
         if (modeChanged) inst.updateTier(); // 0 getBoundingClientRect reads!
       }
       reconcileFooters();

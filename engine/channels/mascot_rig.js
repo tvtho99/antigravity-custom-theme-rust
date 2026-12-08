@@ -410,6 +410,12 @@
       themePrimary: '#e08e55',
       themeGlow: '#fbbf24',
     };
+    const tr = (en, vi) => (typeof root.__AGY_TR__ === 'function'
+      ? root.__AGY_TR__(en, vi, cfg.language)
+      : ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en));
+    const entityTitle = (kind, isMini) => (isMini
+      ? tr(`${kind} mini — drag to stack up to 5 high!`, `${kind} mini — kéo để xếp chồng tối đa 5 tầng!`)
+      : tr(`${kind} — click to poke, drag to stack/toss, right-click for menu`, `${kind} — bấm để chọc, kéo để xếp/tung, chuột phải mở menu`));
 
     function ensureStyle() {
       let el = document.getElementById(STYLE_ID);
@@ -629,7 +635,6 @@
       const menu = document.createElement('div');
       menu.className = 'agy-mascot-menu';
       menu.setAttribute('data-agy-owned', '1');
-      const tr = (en, vi) => ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en);
       const items = [
         [tr('Feed Donut', 'Cho ăn Donut'), '🍩', () => feedEntity(ent, 'donut')],
         [tr('Feed Coffee', 'Mời Cà phê'), '☕', () => feedEntity(ent, 'coffee')],
@@ -1117,9 +1122,7 @@
         const wrap = document.createElement('div');
         wrap.className = 'agy-mascot-actor-wrap';
         wrap.setAttribute('data-agy-mascot-actor', kind);
-        wrap.title = (cfg.language || root.__AGY_LANG__) === 'vi'
-          ? `${kind} — bấm để chọc, kéo để xếp/tung, chuột phải mở menu`
-          : `${kind} — click to poke, drag to stack/toss, right-click for menu`;
+        wrap.title = entityTitle(kind, false);
         const canvas = document.createElement('canvas');
         canvas.className = 'agy-mascot-canvas';
         wrap.appendChild(canvas);
@@ -1162,9 +1165,7 @@
           const wrap = document.createElement('div');
           wrap.className = 'agy-mascot-actor-wrap';
           wrap.setAttribute('data-agy-mascot-actor', miniKind);
-          wrap.title = (cfg.language || root.__AGY_LANG__) === 'vi'
-            ? `${miniKind} mini — kéo để xếp chồng tối đa 5 tầng!`
-            : `${miniKind} mini — drag to stack up to 5 high!`;
+          wrap.title = entityTitle(miniKind, true);
           const canvas = document.createElement('canvas');
           canvas.className = 'agy-mascot-canvas';
           wrap.appendChild(canvas);
@@ -1552,12 +1553,8 @@
       if (typeof next.themeGlow === 'string') cfg.themeGlow = next.themeGlow;
       if (next.language === 'en' || next.language === 'vi') {
         cfg.language = next.language;
-        const isVi = cfg.language === 'vi';
         for (const ent of entities) {
-          if (!ent.wrap) continue;
-          ent.wrap.title = ent.isMini
-            ? (isVi ? `${ent.kind} mini — kéo để xếp chồng tối đa 5 tầng!` : `${ent.kind} mini — drag to stack up to 5 high!`)
-            : (isVi ? `${ent.kind} — bấm để chọc, kéo để xếp/tung, chuột phải mở menu` : `${ent.kind} — click to poke, drag to stack/toss, right-click for menu`);
+          if (ent.wrap) ent.wrap.title = entityTitle(ent.kind, ent.isMini);
         }
       }
 

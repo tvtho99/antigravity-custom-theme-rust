@@ -4,6 +4,9 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+const studioMetaSource = fs.readFileSync(path.join(__dirname, '..', 'engine', 'studio_meta.js'), 'utf8');
+const studioInteractiveSource = fs.readFileSync(path.join(__dirname, '..', 'engine', 'studio_interactive.js'), 'utf8');
+const studioPrelude = `${studioMetaSource}\n${studioInteractiveSource}\n`;
 const source = fs.readFileSync(path.join(__dirname, '..', 'engine', 'core.js'), 'utf8');
 
 function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B': {} }, acceptImages = false) {
@@ -75,7 +78,7 @@ function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B
     imageRequests.push(url);
     return new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/webp' } });
   };
-  const api = vm.runInNewContext(prepared, {
+  const api = vm.runInNewContext(`${studioPrelude}${prepared}`, {
     agyInitialConfig: initial, window, localStorage, document, URL, Blob, AbortController, Image: TestImage, atob,
     KeyboardEvent: class KeyboardEvent { constructor(type, init = {}) { Object.assign(this, { type, ...init }); } },
     fetch, setTimeout: (callback, delay) => delay <= 200 ? setTimeout(callback, Math.min(delay, 5)) : 0, clearTimeout,
@@ -2393,13 +2396,15 @@ test('Studio metadata covers every interactive control rendered in renderThemePa
     createElement: () => ({ style: {}, setAttribute() {}, remove() {} }),
     head: { appendChild() {} },
   };
-  const api = vm.runInNewContext(prepared, {
+  const api = vm.runInNewContext(`${studioPrelude}${prepared}`, {
     agyInitialConfig: {}, window, localStorage, document, URL, Blob, AbortController,
     setTimeout: () => 0, clearTimeout() {},
   });
   api.renderThemePanels(panel);
   const meta = api.getStudioSettingMeta('en');
   const metaVi = api.getStudioSettingMeta('vi');
+  assert.match(meta['agy-ch-tel'].desc, /per-turn token/i);
+  assert.match(metaVi['agy-ch-tel'].desc, /tổng token từng lượt/i);
 
   const controlIds = Array.from(
     capturedMarkup.matchAll(/<(?:input|select|button|textarea)\b[^>]*\bid="(agy-[^"]+)"/g),
@@ -2628,7 +2633,7 @@ test('Studio search supports EN/VI diacritic-insensitive queries, highlights mat
     head: { appendChild() {} },
   };
   const timers = [];
-  const api = vm.runInNewContext(prepared, {
+  const api = vm.runInNewContext(`${studioPrelude}${prepared}`, {
     agyInitialConfig: {}, window, localStorage, document, URL, Blob, AbortController,
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearTimeout: (id) => { if (id > 0) timers[id - 1] = null; },
@@ -2763,6 +2768,9 @@ test('language config validates en/vi, propagates __AGY_LANG__, and switches Stu
   ui.applyTheme({ language: 'vi' });
   assert.equal(ui.getState().language, 'vi');
   assert.equal(ui.window.__AGY_LANG__, 'vi');
+  assert.equal(typeof ui.window.__AGY_TR__, 'function');
+  assert.equal(ui.window.__AGY_TR__('Hello', 'Xin chào'), 'Xin chào');
+  assert.equal(ui.window.__AGY_TR__('Hello', 'Xin chào', 'en'), 'Hello');
   ui.renderThemePanels(capturePanel);
   assert.match(markup, /Wallpaper, Pre-Baked Blur & Cấu hình/);
   assert.match(markup, /Xuất JSON/);
@@ -2779,8 +2787,19 @@ test('telemetry_bar displays per-turn total tokens, resets to 0 on new turn, and
   const barSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'telemetry_bar.js'), 'utf8');
   const proxySrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'telemetry_proxy.js'), 'utf8');
 
-  // Verify proxy lastStepSig tracks cacheReadTokens and cacheWriteTokens
+  // Verify proxy lastStepSig tracks cacheReadTokens and cacheWriteTokens and allows hot-reload upgrade
   assert.match(proxySrc, /cacheReadTokens.*cacheWriteTokens.*outputTokens/);
+  const proxyRoot = { __AGY_LS_PROXY__: Object.assign(() => 'stale', { _agyLsProxy: 1 }) };
+  vm.runInNewContext(proxySrc, { window: proxyRoot, WeakRef });
+  assert.notEqual(proxyRoot.__AGY_LS_PROXY__(), 'stale', 'hot-reload should replace prior telemetry_proxy closure');
+  assert.equal(proxyRoot.__AGY_LS_PROXY__._agyLsProxy, 1);
+  const legacyProxyRoot = { __AGY_LS_PROXY__: async function invoke(method) { if (!ALLOWED.has(method)) return { ok: false, error: 'disallowed_method' }; } };
+  vm.runInNewContext(proxySrc, { window: legacyProxyRoot, WeakRef });
+  assert.equal(legacyProxyRoot.__AGY_LS_PROXY__._agyLsProxy, 1, 'untagged legacy proxy should also hot-upgrade');
+  const customMock = () => 'mock';
+  const customRoot = { __AGY_LS_PROXY__: customMock };
+  vm.runInNewContext(proxySrc, { window: customRoot, WeakRef });
+  assert.equal(customRoot.__AGY_LS_PROXY__, customMock, 'non-proxy test mocks must remain untouched');
 
   function makeNode(tag) {
     const attrs = new Map();
@@ -2980,6 +2999,12 @@ test('telemetry_bar displays per-turn total tokens, resets to 0 on new turn, and
   assert.equal(tokVal.textContent, '1.42M');
   assert.match(tokChip.title, /Turn #1/);
   assert.equal(emitted[emitted.length - 1].detail.turnTokens, 1_420_000);
+
+  // Switching language updates tokChip.title immediately even while idle and popover closed
+  ctrl.applyConfig({ language: 'vi' });
+  assert.match(tokChip.title, /Lượt #1/);
+  ctrl.applyConfig({ language: 'en' });
+  assert.match(tokChip.title, /Turn #1/);
 
   // User starts Turn 2 (Stop button appears) -> _reconcile schedules immediate 80ms poll
   timers.forEach((t) => { t.cleared = true; });
