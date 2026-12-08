@@ -335,9 +335,14 @@ test('Studio quota sync dropdown formats sub-minute intervals in seconds', () =>
   ]);
 });
 
-test('formatAge reports sub-minute seconds instead of 0p truoc', () => {
+test('formatAge reports sub-minute seconds in both EN (default) and VI', () => {
   const ui = renderer();
   const now = Date.now();
+  assert.equal(ui.formatAge(now - 3_000), 'just now');
+  assert.match(ui.formatAge(now - 50_000), /^\d+s ago$/);
+  assert.equal(ui.formatAge(now - 120_000), '2m ago');
+
+  ui.applyTheme({ language: 'vi' });
   assert.equal(ui.formatAge(now - 3_000), 'vừa xong');
   assert.match(ui.formatAge(now - 50_000), /^\d+s trước$/);
   assert.equal(ui.formatAge(now - 120_000), '2p trước');
@@ -1430,6 +1435,226 @@ test('telemetry_bar responsive 6-tier breakpoints keep tok/s visible at 750px an
   ctrl.dispose();
 });
 
+test('telemetry_bar mounts popover in a body top-layer portal above mascot and beam with viewport clamping', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'telemetry_bar.js'), 'utf8');
+
+  function makeNode(tag, opts = {}) {
+    const attrs = new Map();
+    const listeners = new Map();
+    const customProps = new Map();
+    let popoverOpen = false;
+    const node = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      className: '',
+      children: [],
+      parentNode: null,
+      isConnected: true,
+      textContent: '',
+      _rect: opts.rect || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+      _showCalls: 0,
+      _hideCalls: 0,
+      style: {
+        _cssText: '',
+        get cssText() { return this._cssText; },
+        set cssText(v) {
+          this._cssText = String(v || '');
+          customProps.clear();
+          for (const part of this._cssText.split(';')) {
+            const idx = part.indexOf(':');
+            if (idx === -1) continue;
+            const k = part.slice(0, idx).trim().replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+            const val = part.slice(idx + 1).trim();
+            if (k) this[k] = val;
+          }
+        },
+        setProperty(k, v) { customProps.set(k, v); },
+        getPropertyValue(k) { return customProps.get(k) || ''; },
+      },
+      get lastElementChild() { return this.children[this.children.length - 1] || null; },
+      get nextSibling() {
+        if (!this.parentNode) return null;
+        const i = this.parentNode.children.indexOf(this);
+        return i >= 0 && i + 1 < this.parentNode.children.length ? this.parentNode.children[i + 1] : null;
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      appendChild(child) {
+        if (child.parentNode && child.parentNode.children) {
+          const i = child.parentNode.children.indexOf(child);
+          if (i >= 0) child.parentNode.children.splice(i, 1);
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      append(...items) { items.forEach((it) => this.appendChild(it)); },
+      insertBefore(child, ref) {
+        if (child.parentNode && child.parentNode.children) {
+          const i = child.parentNode.children.indexOf(child);
+          if (i >= 0) child.parentNode.children.splice(i, 1);
+        }
+        child.parentNode = this;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+        this.parentNode = null;
+      },
+      contains(target) {
+        if (target === this) return true;
+        return this.children.some((c) => c.contains?.(target));
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, ev = {}) {
+        const list = listeners.get(type) || [];
+        list.forEach((fn) => fn(ev));
+      },
+      getBoundingClientRect() { return this._rect; },
+      closest: () => null,
+      querySelector: () => null,
+      attachShadow() {
+        const sr = makeNode('SHADOW');
+        sr.host = node;
+        node.shadowRoot = sr;
+        return sr;
+      },
+    };
+    if (opts.withPopover) {
+      node.showPopover = () => { popoverOpen = true; node._showCalls += 1; };
+      node.hidePopover = () => { popoverOpen = false; node._hideCalls += 1; };
+      node.matches = (sel) => (sel === ':popover-open' ? popoverOpen : false);
+    }
+    return node;
+  }
+
+  const body = makeNode('BODY');
+  const footer = makeNode('DIV');
+  const docListeners = new Map();
+  const winListeners = new Map();
+  let timers = [];
+  let nextTimerId = 1;
+  let factory = null;
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    __AGY_CHANNELS__: { register(id, f) { if (id === 'telemetryBar') factory = f; } },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    },
+    dispatchEvent() {},
+  };
+
+  vm.runInNewContext(src, {
+    window: win,
+    CustomEvent: function CustomEvent(type, init) { this.type = type; this.detail = init?.detail; },
+    document: {
+      hidden: false,
+      body,
+      documentElement: { clientWidth: 1280, clientHeight: 800, setAttribute() {}, removeAttribute() {} },
+      createElement: (tag) => makeNode(tag, { withPopover: tag === 'div' }),
+      querySelectorAll: (sel) => (sel.includes('composer-footer') ? [footer] : []),
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+    },
+    localStorage: { getItem: () => null },
+    AbortController,
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+  });
+
+  const ctrl = factory();
+  assert.equal(footer.children.length, 1);
+  const barHost = footer.children[0];
+  assert.equal(barHost.className, 'agy-telemetry-host');
+  // Popover must NOT live inside barHost shadow DOM (would be trapped by composer stacking context)
+  assert.equal(barHost.shadowRoot.children.some((c) => c.className === 'pop'), false);
+
+  const bar = barHost.shadowRoot.children.find((c) => c.className === 'bar');
+  bar._rect = { left: 900, top: 750, right: 1180, bottom: 774, width: 280, height: 24 };
+
+  // Hover open attaches portal host to document.body with max z-index + native top-layer popover
+  barHost.dispatch('pointerenter');
+  const openTimer = timers.find((t) => !t.cleared && t.ms === 180);
+  assert.ok(openTimer);
+  openTimer.fn();
+
+  const popHost = body.children.find((c) => c.className === 'agy-telemetry-pop-host');
+  assert.ok(popHost, 'expected popover portal to mount directly under document.body');
+  assert.equal(popHost.getAttribute('data-agy-owned'), '1');
+  assert.equal(popHost.getAttribute('popover'), 'manual');
+  assert.equal(popHost.getAttribute('data-open'), '1');
+  assert.equal(popHost.style.position, 'fixed');
+  assert.equal(popHost.style.zIndex, '2147483647');
+  assert.equal(popHost._showCalls, 1);
+  assert.equal(popHost.style.left, `${1180 - 358}px`);
+  assert.equal(popHost.style.bottom, `${800 - 750 + 10}px`);
+  assert.equal(popHost.style.getPropertyValue('--agy-tb-accent'), '#38bdf8');
+
+  // Moving pointer from inline bar into portal popover cancels close timer
+  timers = [];
+  barHost.dispatch('pointerleave');
+  const closeTimer = timers.find((t) => !t.cleared && t.ms === 220);
+  assert.ok(closeTimer);
+  popHost.dispatch('pointerenter');
+  assert.equal(closeTimer.cleared, true);
+  assert.equal(popHost.getAttribute('data-open'), '1');
+
+  // Theme updates propagate CSS custom properties to the portal host too
+  ctrl.applyConfig({ themePrimary: '#ff55aa', themeIsLight: true });
+  assert.equal(popHost.style.getPropertyValue('--agy-tb-accent'), '#ff55aa');
+  assert.equal(popHost.style.getPropertyValue('--agy-tb-fg'), '#0f172a');
+
+  // Click inside portal does not dismiss; click outside dismisses and hides top-layer popover
+  const docClicks = docListeners.get('click') || [];
+  docClicks.forEach((fn) => fn({ target: popHost, composedPath: () => [popHost, body] }));
+  assert.equal(popHost.getAttribute('data-open'), '1');
+  docClicks.forEach((fn) => fn({ target: body, composedPath: () => [body] }));
+  assert.equal(popHost.getAttribute('data-open'), '0');
+  assert.equal(popHost._hideCalls, 1);
+
+  // Viewport clamping & automatic flip-below when bar is near top edge
+  const leftClamp = ctrl._computePopoverPosition({ left: 10, top: 600, right: 180, bottom: 624 }, { width: 358, height: 340 }, 1280, 800);
+  assert.equal(leftClamp.left, 12);
+  assert.equal(leftClamp.placement, 'above');
+  const rightClamp = ctrl._computePopoverPosition({ left: 1100, top: 600, right: 1278, bottom: 624 }, { width: 358, height: 340 }, 1280, 800);
+  assert.equal(rightClamp.left, 1280 - 12 - 358);
+  const flipBelow = ctrl._computePopoverPosition({ left: 800, top: 50, right: 1100, bottom: 74 }, { width: 358, height: 340 }, 1280, 800);
+  assert.equal(flipBelow.placement, 'below');
+  assert.equal(flipBelow.top, 84);
+
+  // Dispose removes both inline host and body portal
+  ctrl.dispose();
+  assert.equal(body.children.length, 0);
+  assert.equal(footer.children.length, 0);
+});
+
 test('host_perf never emits contain:paint or content-visibility:auto and applies decoding=async non-destructively', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'host_perf.js'), 'utf8');
   assert.doesNotMatch(src, /contain\s*:\s*[^;]*paint/);
@@ -2138,6 +2363,644 @@ test('typing_polish hides native caret on focused composer, tracks empty <br> li
   ctrl.applyConfig({ smoothCaret: false, streamFade: true });
   assert.equal(bodyChildren.filter((el) => el.className === 'agy-smooth-caret').length, 0);
   assert.equal(editor.getAttribute('data-agy-smooth-caret-host'), null);
+
+  ctrl.dispose();
+});
+
+test('Studio metadata covers every interactive control rendered in renderThemePanels', () => {
+  const prepared = source
+    .replace('/*__THEMES_PLACEHOLDER__*/{}', JSON.stringify({ 'Theme A': { concept: 'Neon night' } }))
+    .replace(
+      '  window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;',
+      '  return { getStudioSettingMeta, renderThemePanels };'
+    );
+  const style = { remove() {} };
+  const window = { electronNative: {}, __AGY_SCROLL_AC__: new AbortController() };
+  const localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  let capturedMarkup = '';
+  const panel = {
+    set innerHTML(markup) { capturedMarkup = markup; },
+    querySelector: (sel) => {
+      if (sel === '#agy-theme-scroll-container') return null;
+      return { style: {}, addEventListener() {}, focus() {}, options: [] };
+    },
+    querySelectorAll: () => [],
+  };
+  const document = {
+    getElementById: (id) => (id === 'antigravity-custom-theme-active' ? style : null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({ style: {}, setAttribute() {}, remove() {} }),
+    head: { appendChild() {} },
+  };
+  const api = vm.runInNewContext(prepared, {
+    agyInitialConfig: {}, window, localStorage, document, URL, Blob, AbortController,
+    setTimeout: () => 0, clearTimeout() {},
+  });
+  api.renderThemePanels(panel);
+  const meta = api.getStudioSettingMeta('en');
+  const metaVi = api.getStudioSettingMeta('vi');
+
+  const controlIds = Array.from(
+    capturedMarkup.matchAll(/<(?:input|select|button|textarea)\b[^>]*\bid="(agy-[^"]+)"/g),
+    ([, id]) => id
+  );
+  assert.ok(controlIds.length >= 65, `expected >= 65 Studio controls, found ${controlIds.length}`);
+  const vietnameseDiacriticRe = /[\u00C0-\u1EF9]/;
+  for (const id of controlIds) {
+    assert.ok(meta[id], `missing EN STUDIO_SETTING_META entry for #${id}`);
+    assert.ok(typeof meta[id].title === 'string' && meta[id].title.length > 0, `empty title for #${id}`);
+    assert.ok(typeof meta[id].badge === 'string' && meta[id].badge.length > 0, `empty badge for #${id}`);
+    assert.ok(typeof meta[id].desc === 'string' && meta[id].desc.length >= 20, `short/empty desc for #${id}`);
+    assert.equal(vietnameseDiacriticRe.test(`${meta[id].title} ${meta[id].badge} ${meta[id].desc} ${meta[id].hint || ''}`), false, `expected English-only tooltip text for #${id}`);
+    assert.ok(metaVi[id] && typeof metaVi[id].desc === 'string' && metaVi[id].desc.length >= 20, `missing VI tooltip desc for #${id}`);
+    assert.notEqual(metaVi[id].desc, meta[id].desc, `VI tooltip desc should differ from EN for #${id}`);
+  }
+  const demoKeys = Array.from(
+    capturedMarkup.matchAll(/class="agy-mascot-demo-btn"[^>]*data-demo="([^"]+)"/g),
+    ([, demo]) => `demo:${demo}`
+  );
+  assert.equal(demoKeys.length, 6);
+  for (const key of demoKeys) {
+    assert.ok(meta[key] && meta[key].desc.length >= 15, `missing demo meta for ${key}`);
+    assert.equal(vietnameseDiacriticRe.test(`${meta[key].title} ${meta[key].badge} ${meta[key].desc} ${meta[key].hint || ''}`), false, `expected English-only tooltip text for ${key}`);
+    assert.ok(metaVi[key] && metaVi[key].desc.length >= 15 && metaVi[key].desc !== meta[key].desc, `missing VI demo meta for ${key}`);
+  }
+});
+
+test('Studio search supports EN/VI diacritic-insensitive queries, highlights matches, auto-scrolls, and cycles results', () => {
+  const prepared = source
+    .replace('/*__THEMES_PLACEHOLDER__*/{}', JSON.stringify({
+      'Itachi Blood Moon': { concept: 'Crimson shinobi sky', primary: '#ef4444' },
+      'Nord Aurora': { concept: 'Arctic cyan waves', primary: '#38bdf8' },
+    }))
+    .replace(
+      '  window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;',
+      '  return { getStudioSettingMeta, normalizeStudioSearch, matchStudioSetting, setupStudioInteractive, positionStudioTooltip, showStudioTooltip, hideStudioTooltip, removeCustomTheme };'
+    );
+
+  function makeClassList() {
+    const set = new Set();
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      contains: (c) => set.has(c),
+      toArray: () => Array.from(set),
+    };
+  }
+  function makeEl(tag, id = '', opts = {}) {
+    const attrs = new Map();
+    if (opts.title) attrs.set('title', opts.title);
+    const listeners = new Map();
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      type: opts.type || '',
+      hidden: Boolean(opts.hidden),
+      isConnected: true,
+      style: Object.assign({}, opts.style),
+      dataset: Object.assign({}, opts.dataset),
+      classList: makeClassList(),
+      textContent: opts.textContent || '',
+      options: opts.options || [],
+      parentElement: null,
+      children,
+      offsetWidth: opts.offsetWidth || 0,
+      offsetHeight: opts.offsetHeight || 0,
+      scrollTop: 0,
+      scrollHeight: opts.scrollHeight || 0,
+      clientHeight: opts.clientHeight || 0,
+      scrollCalls: [],
+      scrollTo(arg) {
+        this.scrollCalls.push(arg);
+        if (typeof arg?.top === 'number') this.scrollTop = arg.top;
+      },
+      getBoundingClientRect: () => opts.rect || { left: 100, top: 200, right: 240, bottom: 224, width: 140, height: 24 },
+      appendChild(child) {
+        child.parentElement = this;
+        children.push(child);
+        return child;
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'data-agy-studio-key') this.dataset.agyStudioKey = String(v);
+      },
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      hasAttribute: (k) => attrs.has(k),
+      removeAttribute(k) { attrs.delete(k); },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === 'label' && cur.tagName === 'LABEL') return cur;
+          if (sel === '[data-agy-studio-key]' && (cur.dataset.agyStudioKey || cur.getAttribute('data-agy-studio-key'))) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(sel) {
+        if (!sel.startsWith('#')) return null;
+        const targetId = sel.slice(1);
+        const stack = [...children];
+        while (stack.length) {
+          const node = stack.shift();
+          if (node.id === targetId) return node;
+          if (node.children?.length) stack.push(...node.children);
+        }
+        return null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        const list = listeners.get(type) || [];
+        for (const fn of list) fn(Object.assign({ target: this, relatedTarget: null }, event));
+      },
+      remove() {
+        this.isConnected = false;
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        }
+      },
+    };
+    return el;
+  }
+
+  const backdrop = makeEl('div', 'agy-custom-theme-modal-backdrop', { style: { display: 'flex' } });
+  const dialog = makeEl('div', 'agy-custom-theme-modal-dialog', {
+    rect: { left: 100, top: 50, right: 980, bottom: 750, width: 880, height: 700 },
+  });
+  const searchWrap = makeEl('div', 'agy-studio-search-wrap');
+  const searchInput = makeEl('input', 'agy-studio-search-input');
+  const searchKbd = makeEl('kbd', 'agy-studio-search-kbd');
+  const searchNav = makeEl('div', 'agy-studio-search-nav');
+  const searchCount = makeEl('span', 'agy-studio-search-count');
+  const searchPrev = makeEl('button', 'agy-studio-search-prev');
+  const searchNext = makeEl('button', 'agy-studio-search-next');
+  searchNav.appendChild(searchCount);
+  searchNav.appendChild(searchPrev);
+  searchNav.appendChild(searchNext);
+  searchWrap.appendChild(searchInput);
+  searchWrap.appendChild(searchKbd);
+  searchWrap.appendChild(searchNav);
+  dialog.appendChild(searchWrap);
+  backdrop.appendChild(dialog);
+
+  const scrollEl = makeEl('div', 'agy-theme-scroll-container', {
+    scrollHeight: 2400,
+    clientHeight: 600,
+    rect: { left: 120, top: 110, right: 960, bottom: 710, width: 840, height: 600 },
+  });
+
+  const makeLabeled = (id, text, top, opts = {}) => {
+    const label = makeEl('label', '', {
+      textContent: text,
+      title: opts.title,
+      rect: { left: 150, top, right: 310, bottom: top + 24, width: 160, height: 24 },
+    });
+    const input = makeEl(opts.tag || 'input', id, { type: opts.type || 'checkbox', options: opts.options });
+    label.appendChild(input);
+    scrollEl.appendChild(label);
+    return { label, input };
+  };
+
+  const compactSb = makeLabeled('agy-compact-sb-toggle', 'Compact Sidebar', 180, { title: 'Legacy native title' });
+  const aiCard = makeLabeled('agy-ai-card-toggle', 'AI Card', 220);
+  const blur = makeLabeled('agy-blur-slider', 'Blur', 260, { type: 'range' });
+  const upload = makeLabeled('agy-wp-upload', 'Custom Image', 300, { type: 'file' });
+  const hiddenRestore = makeEl('button', 'agy-restore-preset-images', {
+    textContent: 'Restore Preset Images',
+    hidden: true,
+    rect: { left: 150, top: 340, right: 290, bottom: 364, width: 140, height: 24 },
+  });
+  scrollEl.appendChild(hiddenRestore);
+  const workingBeam = makeLabeled('agy-pt-beam', 'Working Beam', 920);
+  const sidebarBeam = makeLabeled('agy-pt-sb-beam', 'Sidebar Beam', 960);
+  const batt = makeLabeled('agy-ch-batt', 'Battery Saver', 680);
+  const draft = makeLabeled('agy-ch-drafts', 'Draft Persistence', 720);
+  const quotaSync = makeLabeled('agy-quota-sync-select', 'Quota Sync', 140, { tag: 'select' });
+  const p2d = makeLabeled('agy-ch-p2d', '2D Model Picker', 640);
+  const presetCard = makeEl('div', '', {
+    dataset: { name: 'Itachi Blood Moon' },
+    rect: { left: 150, top: 1500, right: 520, bottom: 1620, width: 370, height: 120 },
+  });
+  scrollEl.appendChild(presetCard);
+
+  const byId = new Map([
+    ['agy-theme-scroll-container', scrollEl],
+    ['agy-compact-sb-toggle', compactSb.input],
+    ['agy-ai-card-toggle', aiCard.input],
+    ['agy-blur-slider', blur.input],
+    ['agy-wp-upload', upload.input],
+    ['agy-restore-preset-images', hiddenRestore],
+    ['agy-pt-beam', workingBeam.input],
+    ['agy-pt-sb-beam', sidebarBeam.input],
+    ['agy-ch-batt', batt.input],
+    ['agy-ch-drafts', draft.input],
+    ['agy-quota-sync-select', quotaSync.input],
+    ['agy-ch-p2d', p2d.input],
+  ]);
+  const container = {
+    querySelector: (sel) => byId.get(sel.slice(1)) || null,
+    querySelectorAll: (sel) => (sel === '.agy-preset-card' ? [presetCard] : []),
+  };
+
+  const style = { remove() {} };
+  const window = {
+    electronNative: {},
+    innerWidth: 1280,
+    innerHeight: 800,
+    __AGY_SCROLL_AC__: new AbortController(),
+    matchMedia: () => ({ matches: false }),
+  };
+  const localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const document = {
+    getElementById(id) {
+      if (id === 'antigravity-custom-theme-active') return style;
+      if (id === 'agy-custom-theme-modal-backdrop') return backdrop;
+      return backdrop.querySelector('#' + id);
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => makeEl(tag, '', { offsetWidth: 260, offsetHeight: 84 }),
+    head: { appendChild() {} },
+  };
+  const timers = [];
+  const api = vm.runInNewContext(prepared, {
+    agyInitialConfig: {}, window, localStorage, document, URL, Blob, AbortController,
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: (id) => { if (id > 0) timers[id - 1] = null; },
+  });
+
+  // 1) Diacritic-insensitive normalization
+  assert.equal(api.normalizeStudioSearch('Làm mờ kính / Độ đậm'), 'lam mo kinh do dam');
+
+  const ctrl = api.setupStudioInteractive(container);
+  assert.ok(ctrl);
+  // Native title stripped so duplicate browser tooltips cannot appear
+  assert.equal(compactSb.label.getAttribute('title'), null);
+
+  const keysOf = (hits) => Array.from(hits, (h) => h.key);
+
+  // 2) Multi-match search highlights all matches, focuses first, and auto-scrolls scrollEl
+  const beamHits = ctrl.applySearch('beam', { scroll: true });
+  assert.deepEqual(keysOf(beamHits), ['agy-pt-beam', 'agy-pt-sb-beam']);
+  assert.equal(scrollEl.dataset.agySearching, '1');
+  assert.equal(workingBeam.label.classList.contains('agy-studio-match'), true);
+  assert.equal(workingBeam.label.classList.contains('agy-studio-match-active'), true);
+  assert.equal(sidebarBeam.label.classList.contains('agy-studio-match'), true);
+  assert.equal(sidebarBeam.label.classList.contains('agy-studio-match-active'), false);
+  assert.equal(searchCount.textContent, '1/2');
+  assert.equal(searchPrev.disabled, false);
+  assert.equal(searchNext.disabled, false);
+  assert.equal(scrollEl.scrollCalls.length, 1);
+  assert.equal(scrollEl.scrollCalls[0].behavior, 'smooth');
+  assert.ok(scrollEl.scrollCalls[0].top > 400, `expected smooth scroll down toward y=920, got ${scrollEl.scrollCalls[0].top}`);
+
+  // 3) Cycling next/prev wraps around and updates active highlight & counter
+  ctrl.stepSearch(1);
+  assert.equal(searchCount.textContent, '2/2');
+  assert.equal(sidebarBeam.label.classList.contains('agy-studio-match-active'), true);
+  assert.equal(workingBeam.label.classList.contains('agy-studio-match-active'), false);
+  ctrl.stepSearch(1);
+  assert.equal(searchCount.textContent, '1/2');
+  assert.equal(workingBeam.label.classList.contains('agy-studio-match-active'), true);
+
+  // 4) Short token 'ai' matches AI Card but NOT Custom Image ('tai anh')
+  const aiHits = ctrl.applySearch('ai', { scroll: false });
+  assert.deepEqual(keysOf(aiHits), ['agy-ai-card-toggle']);
+
+  // 5) English description & Vietnamese keyword queries (accented and unaccented)
+  assert.deepEqual(keysOf(ctrl.applySearch('frosted glass', { scroll: false })), ['agy-blur-slider']);
+  assert.deepEqual(keysOf(ctrl.applySearch('làm mờ', { scroll: false })), ['agy-blur-slider']);
+  assert.deepEqual(keysOf(ctrl.applySearch('lam mo', { scroll: false })), ['agy-blur-slider']);
+  assert.deepEqual(keysOf(ctrl.applySearch('làm mới', { scroll: false })), ['agy-quota-sync-select']);
+  assert.deepEqual(keysOf(ctrl.applySearch('tiet kiem pin', { scroll: false })), ['agy-ch-batt']);
+  assert.deepEqual(keysOf(ctrl.applySearch('tiết kiệm pin', { scroll: false })), ['agy-ch-batt']);
+  assert.deepEqual(keysOf(ctrl.applySearch('bản nháp', { scroll: false })), ['agy-ch-drafts']);
+
+  // 6) Preset cards are searchable by name and concept, with English tooltip copy
+  const presetHits = ctrl.applySearch('itachi', { scroll: false });
+  assert.deepEqual(keysOf(presetHits), ['preset:Itachi Blood Moon']);
+  assert.match(presetHits[0].meta.desc, /Applies the complete wallpaper backdrop/);
+
+  // 7) Hidden controls are excluded from results & empty state shows '0 found'
+  assert.equal(ctrl.applySearch('restore preset', { scroll: false }).length, 0);
+  assert.equal(searchWrap.dataset.agyEmpty, '1');
+  assert.equal(searchCount.textContent, '0 found');
+
+  // 8) Clearing search cleans all highlights and dimming flag
+  ctrl.applySearch('', { scroll: false });
+  assert.equal(scrollEl.dataset.agySearching, undefined);
+  assert.equal(workingBeam.label.classList.contains('agy-studio-match'), false);
+  assert.equal(searchNav.style.display, 'none');
+  assert.equal(searchKbd.style.display, '');
+
+  // 9) Hovering a setting shows custom floating tooltip with title, badge, desc, hint & aria-describedby
+  scrollEl.dispatch('mouseover', { target: blur.input });
+  const pendingShow = timers.findLast((fn) => typeof fn === 'function');
+  assert.ok(pendingShow, 'expected delayed hover intent timer');
+  pendingShow();
+  const tip = backdrop.querySelector('#agy-studio-tooltip');
+  assert.ok(tip, 'tooltip element should be mounted inside modal backdrop');
+  assert.equal(tip.dataset.visible, '1');
+  assert.equal(tip.querySelector('#agy-studio-tooltip-title').textContent, 'Blur');
+  assert.equal(tip.querySelector('#agy-studio-tooltip-badge').textContent, 'Wallpaper');
+  assert.match(tip.querySelector('#agy-studio-tooltip-desc').textContent, /pre-baked frosted glass blur radius/i);
+  assert.equal(tip.querySelector('#agy-studio-tooltip-hint').textContent, 'Range: 0px – 16px · Default: 3px');
+  assert.equal(blur.label.getAttribute('aria-describedby'), 'agy-studio-tooltip');
+  assert.equal(tip.dataset.placement, 'top');
+
+  // 10) Positioning flips below when anchor is near top of dialog & clamps near right edge
+  const topRightAnchor = makeEl('label', '', {
+    rect: { left: 900, top: 64, right: 970, bottom: 88, width: 70, height: 24 },
+  });
+  api.positionStudioTooltip(tip, topRightAnchor, dialog);
+  assert.equal(tip.dataset.placement, 'bottom');
+  assert.ok(parseInt(tip.style.left, 10) + 260 <= 972, `expected tooltip clamped inside dialog right edge, left=${tip.style.left}`);
+
+  // 11) Clicking a <select> or scrolling immediately hides tooltip and clears aria-describedby
+  scrollEl.dispatch('pointerdown', { target: quotaSync.input });
+  assert.equal(tip.dataset.visible, '0');
+  assert.equal(blur.label.getAttribute('aria-describedby'), null);
+
+  // 12) Show immediately, verify scroll hides, verify removeCustomTheme cleans up without error
+  api.showStudioTooltip(aiCard.label, api.getStudioSettingMeta()['agy-ai-card-toggle'], backdrop, true);
+  assert.equal(tip.dataset.visible, '1');
+  scrollEl.dispatch('scroll');
+  assert.equal(tip.dataset.visible, '0');
+  api.removeCustomTheme({ hotReload: true });
+  assert.equal(backdrop.isConnected, false);
+
+  // 13) Search input suppresses host :focus-visible outline so only outer #agy-studio-search-wrap ring shows
+  assert.match(source, /<input id="agy-studio-search-input" class="no-focus-ring"/);
+  assert.match(
+    source,
+    /#agy-studio-search-input:focus,\s*#agy-studio-search-input:focus-visible\s*\{[^}]*outline:\s*none\s*!important;[^}]*box-shadow:\s*none\s*!important;/
+  );
+  assert.match(source, /#agy-studio-search-wrap:focus-within\s*\{[\s\S]*?border-color:[\s\S]*?box-shadow:\s*0 0 0 2px/);
+});
+
+test('language config validates en/vi, propagates __AGY_LANG__, and switches Studio UI while keeping technical terms', () => {
+  const ui = renderer();
+  assert.equal(ui.getState().language, 'en');
+  assert.throws(() => ui.applyTheme({ language: 'ja' }), /language/);
+
+  let markup = '';
+  const capturePanel = {
+    set innerHTML(html) { markup = html; },
+    querySelector: (sel) => (sel === '#agy-theme-scroll-container' ? null : { style: {}, addEventListener() {}, focus() {}, options: [] }),
+    querySelectorAll: () => [],
+  };
+
+  ui.renderThemePanels(capturePanel);
+  assert.match(markup, /Wallpaper, Pre-Baked Blur & Config/);
+  assert.match(markup, /Export JSON/);
+  assert.match(markup, /Battery Saver/);
+
+  ui.applyTheme({ language: 'vi' });
+  assert.equal(ui.getState().language, 'vi');
+  assert.equal(ui.window.__AGY_LANG__, 'vi');
+  ui.renderThemePanels(capturePanel);
+  assert.match(markup, /Wallpaper, Pre-Baked Blur & Cấu hình/);
+  assert.match(markup, /Xuất JSON/);
+  assert.match(markup, /Tiết kiệm pin/);
+  // Technical / specialized terms stay in English
+  assert.match(markup, /Pixel Companions/);
+  assert.match(markup, /Working Beam/);
+  assert.match(markup, /Quota Halo/);
+  assert.match(markup, /Strict Focus Guard/);
+  assert.match(markup, /Custom CSS Hot-Reload/);
+});
+
+test('telemetry_bar displays per-turn total tokens, resets to 0 on new turn, and resets proxy cursor on chat switch', async () => {
+  const barSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'telemetry_bar.js'), 'utf8');
+  const proxySrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'telemetry_proxy.js'), 'utf8');
+
+  // Verify proxy lastStepSig tracks cacheReadTokens and cacheWriteTokens
+  assert.match(proxySrc, /cacheReadTokens.*cacheWriteTokens.*outputTokens/);
+
+  function makeNode(tag) {
+    const attrs = new Map();
+    const node = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      className: '',
+      children: [],
+      parentNode: null,
+      isConnected: true,
+      textContent: '',
+      title: '',
+      style: { setProperty() {}, cssText: '' },
+      get lastElementChild() { return this.children[this.children.length - 1] || null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+      append(...items) { items.forEach((it) => this.appendChild(it)); },
+      insertBefore(c, ref) {
+        c.parentNode = this;
+        const i = this.children.indexOf(ref);
+        if (i >= 0) this.children.splice(i, 0, c);
+        else this.children.push(c);
+        return c;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+        this.parentNode = null;
+      },
+      addEventListener() {},
+      closest: () => null,
+      querySelector: () => null,
+      attachShadow() {
+        const sr = makeNode('SHADOW');
+        sr.host = node;
+        node.shadowRoot = sr;
+        return sr;
+      },
+    };
+    return node;
+  }
+
+  let activeCid = '11111111-1111-1111-1111-111111111111';
+  let isStreaming = false;
+  const proxyCalls = [];
+  const emitted = [];
+  const snapshots = [
+    {
+      ok: true,
+      sig: 'sig-turn1',
+      connection: 'renderer-proxy',
+      groups: [],
+      speed: {
+        rounds: 1,
+        windowTps: 210.5,
+        totalTokens: 1_420_000,
+        turnTokens: 1_420_000,
+        currentTurn: {
+          turnIndex: 1,
+          requests: 3,
+          inputTokens: 1_408_000,
+          outputTokens: 12_000,
+          uncachedTokens: 18_000,
+          cachedTokens: 1_390_000,
+          cacheWriteTokens: 0,
+          totalTokens: 1_420_000,
+        },
+        cache: { latestHitRate: 0.98 },
+        context: { usedPct: 64, usedTokens: 640_000, maxTokens: 1_000_000 },
+      },
+    },
+    {
+      ok: true,
+      sig: 'sig-turn2-start',
+      connection: 'renderer-proxy',
+      groups: [],
+      speed: {
+        rounds: 2,
+        windowTps: 210.5,
+        totalTokens: 1_420_000,
+        turnTokens: 0,
+        currentTurn: {
+          turnIndex: 2,
+          requests: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          uncachedTokens: 0,
+          cachedTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 0,
+        },
+        cache: { latestHitRate: 0.98 },
+        context: { usedPct: 64, usedTokens: 640_000, maxTokens: 1_000_000 },
+      },
+    },
+    {
+      ok: true,
+      sig: 'sig-chat2',
+      connection: 'renderer-proxy',
+      groups: [],
+      speed: {
+        rounds: 1,
+        windowTps: 180.0,
+        totalTokens: 85_000,
+        turnTokens: 85_000,
+        currentTurn: {
+          turnIndex: 1,
+          requests: 1,
+          inputTokens: 84_200,
+          outputTokens: 800,
+          uncachedTokens: 4_200,
+          cachedTokens: 80_000,
+          cacheWriteTokens: 0,
+          totalTokens: 85_000,
+        },
+        cache: { latestHitRate: 0.95 },
+        context: { usedPct: 8, usedTokens: 84_200, maxTokens: 1_000_000 },
+      },
+    },
+  ];
+  let snapIdx = 0;
+
+  const body = makeNode('BODY');
+  const footer = makeNode('DIV');
+  footer.closest = (sel) => (sel === '[data-cascade-id]' ? { getAttribute: () => activeCid } : null);
+
+  let timers = [];
+  let nextId = 1;
+  let factory = null;
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    __AGY_CHANNELS__: { register(id, f) { if (id === 'telemetryBar') factory = f; } },
+    __AGY_LS_PROXY__: async (method, params) => {
+      if (method === 'GetCascadeTrajectory') {
+        proxyCalls.push({ ...params });
+        return { ok: true, data: { numTotalSteps: 10 + proxyCalls.length, lastStepSig: `step-${proxyCalls.length}`, trajectory: {} } };
+      }
+      return { ok: true, data: {} };
+    },
+    __AGY_RPC_CALL__: async () => snapshots[snapIdx++] || snapshots[snapshots.length - 1],
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent(ev) { emitted.push(ev); },
+  };
+
+  vm.runInNewContext(barSrc, {
+    window: win,
+    CustomEvent: function CustomEvent(type, init) { this.type = type; this.detail = init?.detail; },
+    document: {
+      hidden: false,
+      body,
+      documentElement: { clientWidth: 1280, clientHeight: 800, setAttribute() {}, removeAttribute() {} },
+      createElement: (tag) => makeNode(tag),
+      querySelector: (sel) => (isStreaming && sel.includes('cancel') ? { hidden: false, style: {} } : null),
+      querySelectorAll: (sel) => (sel.includes('composer-footer') ? [footer] : []),
+      addEventListener() {},
+    },
+    localStorage: { getItem: () => null },
+    AbortController,
+    setTimeout(fn, ms) {
+      const id = nextId++;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+  });
+
+  const ctrl = factory();
+  const barHost = footer.children[0];
+  const bar = barHost.shadowRoot.children.find((c) => c.className === 'bar');
+  const tokChip = bar.children.find((c) => c.className === 'chip chip-tok');
+  assert.ok(tokChip, 'expected inline .chip-tok in telemetry bar');
+  const tokVal = tokChip.children[0];
+  assert.equal(tokVal.textContent, '—');
+
+  const drainMicrotasks = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+  };
+  const flushPoll = async () => {
+    const next = timers.find((t) => !t.cleared);
+    assert.ok(next, 'expected scheduled poll timer');
+    next.cleared = true;
+    next.fn();
+    await drainMicrotasks();
+  };
+
+  // Poll 1: Turn 1 has 1.42M tokens
+  await flushPoll();
+  assert.equal(tokVal.textContent, '1.42M');
+  assert.match(tokChip.title, /Turn #1/);
+  assert.equal(emitted[emitted.length - 1].detail.turnTokens, 1_420_000);
+
+  // User starts Turn 2 (Stop button appears) -> _reconcile schedules immediate 80ms poll
+  timers.forEach((t) => { t.cleared = true; });
+  isStreaming = true;
+  ctrl._reconcile();
+  const wake = timers.find((t) => !t.cleared);
+  assert.ok(wake && wake.ms === 80, 'expected immediate 80ms poll when streaming flips true');
+  wake.cleared = true;
+  wake.fn();
+  await drainMicrotasks();
+  assert.equal(tokVal.textContent, '0');
+  assert.equal(emitted[emitted.length - 1].detail.turnTokens, 0);
+  assert.equal(proxyCalls[1].lastStepCount, 11);
+
+  // Switch to another conversation on reused footer -> resets lastStepCount/lastStepSig cursor
+  activeCid = '22222222-2222-2222-2222-222222222222';
+  await flushPoll();
+  assert.equal(proxyCalls[2].cascadeId, activeCid);
+  assert.equal(proxyCalls[2].lastStepCount, -1);
+  assert.equal(proxyCalls[2].lastStepSig, '');
+  assert.equal(tokVal.textContent, '85K');
 
   ctrl.dispose();
 });

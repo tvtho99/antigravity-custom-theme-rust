@@ -136,18 +136,19 @@
       const hdr = document.createElement('div');
       hdr.className = 'agy-p2d-hdr';
       const leftHdr = document.createElement('div');
+      const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
       const ttl = document.createElement('div');
       ttl.style.cssText = 'font-size:15px;font-weight:700;';
       ttl.textContent = '2D Periodic Model Picker';
       const sub = document.createElement('div');
       sub.style.cssText = 'font-size:11px;color:#94a3b8;';
-      sub.textContent = `${entries.length} model(s) · ${mode === 'fiber' ? 'Instant Fiber' : 'DOM'} · 0 WebGL`;
+      sub.textContent = `${entries.length} ${tr('model(s)', 'model')} · ${mode === 'fiber' ? 'Instant Fiber' : 'DOM'} · 0 WebGL`;
       leftHdr.append(ttl, sub);
 
       const search = document.createElement('input');
       search.type = 'search';
       search.className = 'agy-p2d-search';
-      search.placeholder = 'Filter models...';
+      search.placeholder = tr('Filter models...', 'Lọc model...');
       hdr.append(leftHdr, search);
       box.appendChild(hdr);
 
@@ -177,8 +178,11 @@
           const empty = document.createElement('div');
           empty.style.cssText = 'color:#94a3b8;font-size:12.5px;padding:12px 0;grid-column:1/-1;';
           empty.textContent = entries.length
-            ? 'No models match your filter.'
-            : 'No model items detected. Open the native model selector once and retry.';
+            ? tr('No models match your filter.', 'Không tìm thấy model phù hợp.')
+            : tr(
+                'No model items detected. Open the native model selector once and retry.',
+                'Chưa phát hiện danh sách model. Hãy mở bộ chọn model gốc một lần rồi thử lại.'
+              );
           grid.appendChild(empty);
           return;
         }

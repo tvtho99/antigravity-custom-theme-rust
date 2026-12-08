@@ -69,22 +69,25 @@
         const bar = document.createElement('div');
         bar.className = 'agy-wb-code-bar';
         bar.setAttribute('data-agy-owned', '1');
+        const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
         const info = document.createElement('span');
-        info.textContent = `${lines} lines`;
+        info.dataset.lines = String(lines);
+        info.textContent = `${lines} ${tr('lines', 'dòng')}`;
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'agy-wb-fold-btn';
-        btn.textContent = `Fold (${lines}L)`;
+        btn.dataset.lines = String(lines);
+        btn.textContent = `${tr('Fold', 'Thu gọn')} (${lines}L)`;
         btn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           const beforeTop = pre.getBoundingClientRect().top;
           const next = pre.getAttribute('data-agy-folded') !== '1';
           if (next) {
             pre.setAttribute('data-agy-folded', '1');
-            btn.textContent = `Expand (${lines}L)`;
+            btn.textContent = `${tr('Expand', 'Mở rộng')} (${lines}L)`;
           } else {
             pre.removeAttribute('data-agy-folded');
-            btn.textContent = `Fold (${lines}L)`;
+            btn.textContent = `${tr('Fold', 'Thu gọn')} (${lines}L)`;
           }
           // Scroll-anchor compensation
           const vp = pre.closest('[data-testid="autoscroll-viewport"], .overflow-y-auto');
@@ -142,17 +145,18 @@
 
       const hdr = document.createElement('div');
       hdr.className = 'agy-wb-outline-hdr';
+      const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
       const search = document.createElement('input');
       search.type = 'search';
       search.className = 'agy-wb-outline-search';
-      search.placeholder = `Filter ${turns.length} prompt(s)...`;
+      search.placeholder = tr(`Filter ${turns.length} prompt(s)...`, `Lọc ${turns.length} prompt...`);
       const foldStepsBtn = document.createElement('button');
       foldStepsBtn.type = 'button';
       foldStepsBtn.className = 'agy-wb-fold-btn';
-      foldStepsBtn.textContent = 'Fold Steps';
+      foldStepsBtn.textContent = tr('Fold Steps', 'Thu gọn Steps');
       foldStepsBtn.addEventListener('click', () => {
         const n = foldHistoricalSteps();
-        foldStepsBtn.textContent = n > 0 ? `Folded ${n}` : 'All clean';
+        foldStepsBtn.textContent = n > 0 ? tr(`Folded ${n}`, `Đã thu gọn ${n}`) : tr('All clean', 'Đã gọn hết');
       });
       hdr.appendChild(search);
       hdr.appendChild(foldStepsBtn);
@@ -181,7 +185,7 @@
         if (!shown) {
           const empty = document.createElement('div');
           empty.style.cssText = 'padding:12px;text-align:center;color:#71717a;font-size:12px;';
-          empty.textContent = 'No matching prompts';
+          empty.textContent = tr('No matching prompts', 'Không có prompt phù hợp');
           list.appendChild(empty);
         }
       };
@@ -208,7 +212,9 @@
         outlineBtn.className = 'agy-wb-outline-btn';
         outlineBtn.setAttribute('data-agy-owned', '1');
         outlineBtn.textContent = 'Outline';
-        outlineBtn.title = 'Prompt Outline (Alt+Up / Alt+Down to navigate turns)';
+        outlineBtn.title = root.__AGY_LANG__ === 'vi'
+          ? 'Prompt Outline (Alt+Up / Alt+Down để chuyển lượt)'
+          : 'Prompt Outline (Alt+Up / Alt+Down to navigate turns)';
         outlineBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           toggleOutline();
@@ -299,6 +305,20 @@
         else dispose();
         return;
       }
+      if (outlineBtn) {
+        outlineBtn.title = root.__AGY_LANG__ === 'vi'
+          ? 'Prompt Outline (Alt+Up / Alt+Down để chuyển lượt)'
+          : 'Prompt Outline (Alt+Up / Alt+Down to navigate turns)';
+      }
+      document.querySelectorAll('.agy-wb-code-bar').forEach((bar) => {
+        const isVi = root.__AGY_LANG__ === 'vi';
+        const pre = bar.parentElement;
+        const folded = pre && pre.getAttribute('data-agy-folded') === '1';
+        const info = bar.querySelector('span[data-lines]');
+        if (info) info.textContent = `${info.dataset.lines} ${isVi ? 'dòng' : 'lines'}`;
+        const btn = bar.querySelector('.agy-wb-fold-btn[data-lines]');
+        if (btn) btn.textContent = `${folded ? (isVi ? 'Mở rộng' : 'Expand') : (isVi ? 'Thu gọn' : 'Fold')} (${btn.dataset.lines}L)`;
+      });
       pendingIframeSync = true;
       scheduleScan();
     }

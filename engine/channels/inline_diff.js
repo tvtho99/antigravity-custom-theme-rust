@@ -59,7 +59,7 @@
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'agy-idiff-close';
-      closeBtn.textContent = 'Close';
+      closeBtn.textContent = root.__AGY_LANG__ === 'vi' ? 'Đóng' : 'Close';
       closeBtn.addEventListener('click', () => box.remove());
       hdr.appendChild(title);
       hdr.appendChild(closeBtn);
@@ -75,7 +75,9 @@
       } else if (!diffText || !diffText.trim()) {
         const msg = document.createElement('div');
         msg.style.cssText = 'padding:10px;color:#94a3b8;font-family:system-ui,sans-serif;';
-        msg.textContent = 'No uncommitted diff lines found for this file.';
+        msg.textContent = root.__AGY_LANG__ === 'vi'
+          ? 'Không tìm thấy diff chưa commit cho tệp này.'
+          : 'No uncommitted diff lines found for this file.';
         body.appendChild(msg);
       } else {
         const lines = diffText.replace(/\r\n/g, '\n').split('\n').slice(0, 600);

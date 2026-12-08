@@ -164,7 +164,7 @@
       if (!groups.length) {
         const empty = document.createElement('div');
         empty.style.cssText = 'margin-top:8px;color:#94a3b8;font-size:11.5px;';
-        empty.textContent = 'Waiting for Quota HUD sync...';
+        empty.textContent = root.__AGY_LANG__ === 'vi' ? 'Đang chờ đồng bộ Quota HUD...' : 'Waiting for Quota HUD sync...';
         pop.appendChild(empty);
       } else {
         for (const g of groups.slice(0, 4)) {
@@ -202,7 +202,9 @@
         btnEl.id = VIAL_ID;
         btnEl.type = 'button';
         btnEl.setAttribute('data-agy-owned', '1');
-        btnEl.title = '512K Context & Quota Vial (click to inspect)';
+        btnEl.title = root.__AGY_LANG__ === 'vi'
+          ? '512K Context & Quota Vial (bấm để xem)'
+          : '512K Context & Quota Vial (click to inspect)';
         canvas = document.createElement('canvas');
         canvas.width = 28;
         canvas.height = 48;
@@ -216,6 +218,11 @@
           togglePopover();
         });
         document.body.appendChild(btnEl);
+      }
+      if (btnEl) {
+        btnEl.title = root.__AGY_LANG__ === 'vi'
+          ? '512K Context & Quota Vial (bấm để xem)'
+          : '512K Context & Quota Vial (click to inspect)';
       }
       nudgeVial(0.9);
     }

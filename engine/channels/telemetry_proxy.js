@@ -319,7 +319,7 @@
           rawSteps.length,
           totalGms,
           `${lastStep?.step?.case || ''}:${tsSec(lastMeta.completedAt)}:${tsSec(lastMeta.startedAt)}`,
-          lastU ? `${numStr(lastU.inputTokens) || ''}:${numStr(lastU.outputTokens) || ''}` : '',
+          lastU ? `${numStr(lastU.inputTokens) || ''}:${numStr(lastU.cacheReadTokens) || ''}:${numStr(lastU.cacheWriteTokens) || ''}:${numStr(lastU.outputTokens) || ''}` : '',
           contextWindowUsage ? `${contextWindowUsage.estimatedTokensUsed}:${contextWindowUsage.maxContextTokens ?? ''}` : '',
           compactedAtStepIndices ? compactedAtStepIndices.length : 0,
         ].join('|');

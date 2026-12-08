@@ -136,8 +136,11 @@
 
       const pinBtn = document.getElementById(PIN_BTN_ID);
       if (pinBtn) {
+        const isVi = (cfg.language || root.__AGY_LANG__) === 'vi';
         pinBtn.setAttribute('aria-pressed', cfg.pinOverview ? 'true' : 'false');
-        pinBtn.title = cfg.pinOverview ? 'Unpin Overview panel' : 'Pin Overview in narrow windows';
+        pinBtn.title = cfg.pinOverview
+          ? (isVi ? 'Bỏ ghim bảng Overview' : 'Unpin Overview panel')
+          : (isVi ? 'Ghim Overview khi cửa sổ hẹp' : 'Pin Overview in narrow windows');
       }
     }
 
@@ -153,8 +156,11 @@
       btn.type = 'button';
       btn.className = 'agy-ov-pin-btn';
       btn.setAttribute('data-agy-owned', '1');
+      const isVi = (cfg.language || root.__AGY_LANG__) === 'vi';
       btn.setAttribute('aria-pressed', cfg.pinOverview ? 'true' : 'false');
-      btn.title = cfg.pinOverview ? 'Unpin Overview panel' : 'Pin Overview in narrow windows';
+      btn.title = cfg.pinOverview
+        ? (isVi ? 'Bỏ ghim bảng Overview' : 'Unpin Overview panel')
+        : (isVi ? 'Ghim Overview khi cửa sổ hẹp' : 'Pin Overview in narrow windows');
       btn.textContent = '📌';
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();

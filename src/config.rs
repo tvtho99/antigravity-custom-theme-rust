@@ -301,6 +301,7 @@ fn validate_fields(fields: &Map<String, Value>, legacy: bool) -> Result<()> {
             ),
             "telemetryQuotaMode" => matches!(value.as_str(), Some("compact" | "both")),
             "telemetryVialMode" => matches!(value.as_str(), Some("bar" | "vial")),
+            "language" => matches!(value.as_str(), Some("en" | "vi")),
             "compactThreshold" => matches!(value.as_u64(), Some(60..=95)),
             "customWp" | "userAvatar" | "agentAvatar" => value.as_str().is_some_and(|image| {
                 image.is_empty()
@@ -659,5 +660,23 @@ mod tests {
         // Reject non-video extension
         let bad_ext = json!({"videoWallpaperPath": r"C:\Users\me\secret.txt"}).to_string();
         assert!(parse_config_patch(&bad_ext).is_err());
+    }
+
+    #[test]
+    fn language_config_accepts_only_en_or_vi() {
+        assert_eq!(
+            parse_config_patch(&json!({"language": "en"}).to_string())
+                .unwrap()
+                .get("language"),
+            Some(&json!("en"))
+        );
+        assert_eq!(
+            parse_config_patch(&json!({"language": "vi"}).to_string())
+                .unwrap()
+                .get("language"),
+            Some(&json!("vi"))
+        );
+        assert!(parse_config_patch(&json!({"language": "fr"}).to_string()).is_err());
+        assert!(parse_config_patch(&json!({"language": 123}).to_string()).is_err());
     }
 }

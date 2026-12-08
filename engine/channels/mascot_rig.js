@@ -629,16 +629,17 @@
       const menu = document.createElement('div');
       menu.className = 'agy-mascot-menu';
       menu.setAttribute('data-agy-owned', '1');
+      const tr = (en, vi) => ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en);
       const items = [
-        ['Feed Donut', '🍩', () => feedEntity(ent, 'donut')],
-        ['Feed Coffee', '☕', () => feedEntity(ent, 'coffee')],
-        ['Stack Tower', '🗼', () => triggerDemo('stack')],
-        ['Ballistic Toss', '🚀', () => tossEntity(ent)],
-        [dozing ? 'Wake Companions' : 'Doze Off', '💤', () => triggerDemo(dozing ? 'wake' : 'doze')],
+        [tr('Feed Donut', 'Cho ăn Donut'), '🍩', () => feedEntity(ent, 'donut')],
+        [tr('Feed Coffee', 'Mời Cà phê'), '☕', () => feedEntity(ent, 'coffee')],
+        [tr('Stack Tower', 'Xếp tháp'), '🗼', () => triggerDemo('stack')],
+        [tr('Ballistic Toss', 'Tung ném'), '🚀', () => tossEntity(ent)],
+        [dozing ? tr('Wake Companions', 'Đánh thức') : tr('Doze Off', 'Ngủ gật'), '💤', () => triggerDemo(dozing ? 'wake' : 'doze')],
       ];
       if (ent.kind === 'cat') {
         items.splice(4, 0, [
-          chromaEnabled ? 'Disable Rainbow Cape' : 'Rainbow Aurora Cape',
+          chromaEnabled ? tr('Disable Rainbow Cape', 'Tắt hiệu ứng Cầu vồng') : tr('Rainbow Aurora Cape', 'Bật hiệu ứng Cầu vồng'),
           '🌈',
           () => {
             chromaEnabled = !chromaEnabled;
@@ -1116,7 +1117,9 @@
         const wrap = document.createElement('div');
         wrap.className = 'agy-mascot-actor-wrap';
         wrap.setAttribute('data-agy-mascot-actor', kind);
-        wrap.title = `${kind} — click to poke, drag to stack/toss, right-click for menu`;
+        wrap.title = (cfg.language || root.__AGY_LANG__) === 'vi'
+          ? `${kind} — bấm để chọc, kéo để xếp/tung, chuột phải mở menu`
+          : `${kind} — click to poke, drag to stack/toss, right-click for menu`;
         const canvas = document.createElement('canvas');
         canvas.className = 'agy-mascot-canvas';
         wrap.appendChild(canvas);
@@ -1159,7 +1162,9 @@
           const wrap = document.createElement('div');
           wrap.className = 'agy-mascot-actor-wrap';
           wrap.setAttribute('data-agy-mascot-actor', miniKind);
-          wrap.title = `${miniKind} mini — drag to stack up to 5 high!`;
+          wrap.title = (cfg.language || root.__AGY_LANG__) === 'vi'
+            ? `${miniKind} mini — kéo để xếp chồng tối đa 5 tầng!`
+            : `${miniKind} mini — drag to stack up to 5 high!`;
           const canvas = document.createElement('canvas');
           canvas.className = 'agy-mascot-canvas';
           wrap.appendChild(canvas);
@@ -1545,6 +1550,16 @@
       if (next.mascotScale === 2 || next.mascotScale === 3 || next.mascotScale === 4) cfg.mascotScale = next.mascotScale;
       if (typeof next.themePrimary === 'string') cfg.themePrimary = next.themePrimary;
       if (typeof next.themeGlow === 'string') cfg.themeGlow = next.themeGlow;
+      if (next.language === 'en' || next.language === 'vi') {
+        cfg.language = next.language;
+        const isVi = cfg.language === 'vi';
+        for (const ent of entities) {
+          if (!ent.wrap) continue;
+          ent.wrap.title = ent.isMini
+            ? (isVi ? `${ent.kind} mini — kéo để xếp chồng tối đa 5 tầng!` : `${ent.kind} mini — drag to stack up to 5 high!`)
+            : (isVi ? `${ent.kind} — bấm để chọc, kéo để xếp/tung, chuột phải mở menu` : `${ent.kind} — click to poke, drag to stack/toss, right-click for menu`);
+        }
+      }
 
       if (cfg.mascot === 'off') {
         if (root.__AGY_CHANNELS__?.teardown) root.__AGY_CHANNELS__.teardown('mascot');

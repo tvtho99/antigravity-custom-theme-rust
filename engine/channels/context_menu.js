@@ -87,40 +87,53 @@
         menu.appendChild(btn);
       };
 
+      const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
       if (sel) {
-        addItem('Copy selection', 'Ctrl+C', () => {
+        addItem(tr('Copy selection', 'Copy đoạn đã chọn'), 'Ctrl+C', () => {
           try { navigator.clipboard?.writeText(sel); } catch (e) {}
         });
       }
-      addItem(sel ? 'Ask /btw on selection' : 'Open /btw side question', '/btw', () => {
-        insertIntoComposer(sel ? `/btw Regarding:\n> ${sel.replace(/\n/g, '\n> ')}\n\n` : '/btw ');
-      });
+      addItem(
+        sel ? tr('Ask /btw on selection', 'Hỏi /btw về đoạn chọn') : tr('Open /btw side question', 'Mở câu hỏi phụ /btw'),
+        '/btw',
+        () => {
+          insertIntoComposer(sel ? `/btw Regarding:\n> ${sel.replace(/\n/g, '\n> ')}\n\n` : '/btw ');
+        }
+      );
       const sep = document.createElement('div');
       sep.className = 'agy-ctx-sep';
       menu.appendChild(sep);
 
-      addItem(sel ? 'Plan from selection' : 'Start /plan', '/plan', () => {
-        insertIntoComposer(sel ? `/plan ${sel}` : '/plan ');
-      });
-      addItem('Compact context', '/compact', () => insertIntoComposer('/compact'));
-      addItem('Capture learnings', '/learn', () => insertIntoComposer('/learn'));
-      addItem('Grill-me alignment', '/grill-me', () => insertIntoComposer('/grill-me'));
+      addItem(
+        sel ? tr('Plan from selection', 'Lập /plan từ đoạn chọn') : tr('Start /plan', 'Bắt đầu /plan'),
+        '/plan',
+        () => {
+          insertIntoComposer(sel ? `/plan ${sel}` : '/plan ');
+        }
+      );
+      addItem(tr('Compact context', 'Compact context'), '/compact', () => insertIntoComposer('/compact'));
+      addItem(tr('Capture learnings', 'Ghi lại learnings'), '/learn', () => insertIntoComposer('/learn'));
+      addItem(tr('Grill-me alignment', 'Phản biện /grill-me'), '/grill-me', () => insertIntoComposer('/grill-me'));
 
       if (root.__AGY_TRANSCRIPT_TOOLS__) {
         const sep2 = document.createElement('div');
         sep2.className = 'agy-ctx-sep';
         menu.appendChild(sep2);
-        addItem(sel ? 'Search selection in transcripts' : 'Search all transcripts', 'Ctrl+Alt+F', () => {
-          root.__AGY_TRANSCRIPT_TOOLS__?.openSearch?.(sel.slice(0, 80));
-        });
-        addItem('Export chat to Markdown', 'Alt+Shift+E', () => {
+        addItem(
+          sel ? tr('Search selection in transcripts', 'Tìm đoạn chọn trong transcript') : tr('Search all transcripts', 'Tìm toàn bộ transcript'),
+          'Ctrl+Alt+F',
+          () => {
+            root.__AGY_TRANSCRIPT_TOOLS__?.openSearch?.(sel.slice(0, 80));
+          }
+        );
+        addItem(tr('Export chat to Markdown', 'Xuất chat ra Markdown'), 'Alt+Shift+E', () => {
           root.__AGY_TRANSCRIPT_TOOLS__?.openExport?.();
         });
       }
 
       const hint = document.createElement('div');
       hint.className = 'agy-ctx-hint';
-      hint.textContent = 'Shift + Right-click for native menu';
+      hint.textContent = tr('Shift + Right-click for native menu', 'Shift + Chuột phải để mở menu gốc');
       menu.appendChild(hint);
 
       document.body.appendChild(menu);

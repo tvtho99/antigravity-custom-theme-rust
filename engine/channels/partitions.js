@@ -82,16 +82,17 @@
       }
       container.textContent = '';
 
+      const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
       const hdr = document.createElement('div');
       hdr.className = 'agy-part-hdr';
       const title = document.createElement('span');
-      title.textContent = `Partitions (${state.partitions.length})`;
+      title.textContent = `${tr('Partitions', 'Phân vùng')} (${state.partitions.length})`;
       const addBtn = document.createElement('button');
       addBtn.type = 'button';
       addBtn.className = 'agy-part-btn';
-      addBtn.textContent = '+ New';
+      addBtn.textContent = tr('+ New', '+ Mới');
       addBtn.addEventListener('click', () => {
-        const name = window.prompt('New partition name:');
+        const name = window.prompt(tr('New partition name:', 'Tên phân vùng mới:'));
         if (!name || !name.trim()) return;
         const id = 'part-' + Date.now().toString(36);
         state.partitions.push({ id, name: name.trim().slice(0, 64), collapsed: false, color: '' });
@@ -123,10 +124,13 @@
         assignBtn.type = 'button';
         assignBtn.className = 'agy-part-btn';
         assignBtn.textContent = '+';
-        assignBtn.title = 'Assign a project to this partition';
+        assignBtn.title = tr('Assign a project to this partition', 'Gán project vào phân vùng này');
         assignBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          const projName = window.prompt('Project name to assign to "' + part.name + '":', hostProjs[0]?.id || '');
+          const projName = window.prompt(
+            tr('Project name to assign to "' + part.name + '":', 'Tên project cần gán vào "' + part.name + '":'),
+            hostProjs[0]?.id || ''
+          );
           const cleanProj = projName ? projName.trim() : '';
           if (!cleanProj || cleanProj === '__proto__' || cleanProj === 'constructor' || cleanProj === 'prototype') return;
           state.projectToPartition[cleanProj] = part.id;
@@ -137,7 +141,7 @@
         delBtn.type = 'button';
         delBtn.className = 'agy-part-btn';
         delBtn.textContent = '×';
-        delBtn.title = 'Delete partition';
+        delBtn.title = tr('Delete partition', 'Xoá phân vùng');
         delBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           state.partitions = state.partitions.filter((p) => p.id !== part.id);
@@ -160,7 +164,7 @@
           if (!assigned.length) {
             const empty = document.createElement('div');
             empty.style.cssText = 'font-size:11px;color:#71717a;padding:2px 4px;';
-            empty.textContent = 'Empty — click + to assign project';
+            empty.textContent = tr('Empty — click + to assign project', 'Trống — bấm + để gán project');
             list.appendChild(empty);
           } else {
             for (const [projId] of assigned) {
@@ -178,7 +182,7 @@
               unBtn.type = 'button';
               unBtn.className = 'agy-part-btn';
               unBtn.textContent = '−';
-              unBtn.title = 'Remove from partition';
+              unBtn.title = tr('Remove from partition', 'Gỡ khỏi phân vùng');
               unBtn.addEventListener('click', (ev) => {
                 ev.stopPropagation();
                 delete state.projectToPartition[projId];

@@ -199,9 +199,10 @@
         status.style.cssText = 'font-size:12px;color:#94a3b8;margin-top:6px;';
         dialog.appendChild(status);
       }
+      const isVi = () => (cfg.language || root.__AGY_LANG__) === 'vi';
       status.textContent = dest
-        ? `SSH destination parsed: ${dest}`
-        : 'Unsupported ssh command format. Use: ssh -p PORT user@host';
+        ? (isVi() ? `Đã tách đích SSH: ${dest}` : `SSH destination parsed: ${dest}`)
+        : (isVi() ? 'Định dạng lệnh ssh chưa hỗ trợ. Dùng: ssh -p PORT user@host' : 'Unsupported ssh command format. Use: ssh -p PORT user@host');
       return true;
     }
 
@@ -214,7 +215,10 @@
         const res = await root.__AGY_RPC_CALL__('agyPasteCall', { action: 'save', text }, 15000);
         if (res && res.ok && res.path) {
           insertTextIntoEditable(editable, ` ${res.uri || res.path} `);
-          showToast(`Saved long paste (${Math.round((res.bytes || text.length) / 1024)} KB) -> ${res.filename}`);
+          const kb = Math.round((res.bytes || text.length) / 1024);
+          showToast((cfg.language || root.__AGY_LANG__) === 'vi'
+            ? `Đã lưu đoạn dán dài (${kb} KB) -> ${res.filename}`
+            : `Saved long paste (${kb} KB) -> ${res.filename}`);
           return;
         }
       } catch (e) {}
@@ -313,7 +317,9 @@
           composer.dispatchEvent(replay);
         } catch (e) {}
       }
-      showToast(`Inserted file reference for ${oversized.length} large file(s) (>20 MB)`);
+      showToast((cfg.language || root.__AGY_LANG__) === 'vi'
+        ? `Đã chèn tham chiếu cho ${oversized.length} file lớn (>20 MB)`
+        : `Inserted file reference for ${oversized.length} large file(s) (>20 MB)`);
     }
 
     function applyConfig(next) {

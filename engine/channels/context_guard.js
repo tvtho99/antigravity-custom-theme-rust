@@ -95,6 +95,10 @@
       }
     }
 
+    const tr = (en, vi) => (root.__AGY_LANG__ === 'vi' ? vi : en);
+    let snoozeBtnEl = null;
+    let cancelBtnEl = null;
+
     function renderBanner() {
       ensureStyle();
       if (!bannerEl || !bannerEl.isConnected) {
@@ -120,7 +124,7 @@
         const snoozeBtn = document.createElement('button');
         snoozeBtn.type = 'button';
         snoozeBtn.className = 'agy-cg-btn';
-        snoozeBtn.textContent = 'Snooze';
+        snoozeBtn.textContent = tr('Snooze', 'Tạm hoãn');
         snoozeBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           snoozeUntilByCid.set(cdCid || '_default', Date.now() + SNOOZE_MS);
@@ -131,26 +135,30 @@
         cancelBtn.type = 'button';
         cancelBtn.className = 'agy-cg-btn';
         cancelBtn.textContent = '×';
-        cancelBtn.title = 'Cancel auto-compact';
+        cancelBtn.title = tr('Cancel auto-compact', 'Huỷ auto-compact');
         cancelBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           snoozeUntilByCid.set(cdCid || '_default', Date.now() + SNOOZE_MS * 3);
           clearCountdown();
         });
 
+        snoozeBtnEl = snoozeBtn;
+        cancelBtnEl = cancelBtn;
         actions.append(nowBtn, snoozeBtn, cancelBtn);
         bannerEl.append(txt, actions);
         document.body.appendChild(bannerEl);
       }
 
+      if (snoozeBtnEl) snoozeBtnEl.textContent = tr('Snooze', 'Tạm hoãn');
+      if (cancelBtnEl) cancelBtnEl.title = tr('Cancel auto-compact', 'Huỷ auto-compact');
       const txt = bannerEl.querySelector('.agy-cg-txt');
       if (txt) {
         txt.textContent = '';
-        const pre = document.createTextNode('Context at ');
+        const pre = document.createTextNode(tr('Context at ', 'Context đạt '));
         const pct = document.createElement('span');
         pct.className = 'agy-cg-pct';
         pct.textContent = `${cdPct}%`;
-        const post = document.createTextNode(` — auto /compact in ${cdRemaining}s`);
+        const post = document.createTextNode(tr(` — auto /compact in ${cdRemaining}s`, ` — tự /compact sau ${cdRemaining}s`));
         txt.append(pre, pct, post);
       }
     }
@@ -215,6 +223,7 @@
       if (typeof next.compactThreshold === 'number' && next.compactThreshold >= 60 && next.compactThreshold <= 95) {
         threshold = Math.round(next.compactThreshold);
       }
+      if (bannerEl && bannerEl.isConnected) renderBanner();
     }
 
     function dispose() {

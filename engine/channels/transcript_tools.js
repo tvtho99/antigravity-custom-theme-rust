@@ -123,9 +123,11 @@
       }
     }
 
+    const tr = (en, vi) => ((cfg.language || root.__AGY_LANG__) === 'vi' ? vi : en);
+
     function openSearch(initialQuery = '') {
       if (disposed || !cfg.transcriptSearch) return;
-      const dialog = buildDialogShell('🔍 Full-Text Transcript Search (Pure Rust)');
+      const dialog = buildDialogShell(tr('🔍 Full-Text Transcript Search (Pure Rust)', '🔍 Tìm kiếm Transcript toàn văn (Pure Rust)'));
       let scope = 'all';
 
       const bar = document.createElement('div');
@@ -133,12 +135,12 @@
       const input = document.createElement('input');
       input.type = 'search';
       input.className = 'agy-tr-input';
-      input.placeholder = 'Search prompts, responses, code blocks, commands...';
+      input.placeholder = tr('Search prompts, responses, code blocks, commands...', 'Tìm prompt, phản hồi, code block, câu lệnh...');
       input.value = String(initialQuery || '');
       bar.appendChild(input);
 
       const pills = new Map();
-      for (const [id, label] of [['all', 'All'], ['text', 'Text'], ['code', 'Code / Cmd']]) {
+      for (const [id, label] of [['all', tr('All', 'Tất cả')], ['text', 'Text'], ['code', 'Code / Cmd']]) {
         const p = document.createElement('button');
         p.type = 'button';
         p.className = 'agy-tr-pill';
@@ -156,7 +158,7 @@
 
       const status = document.createElement('div');
       status.style.cssText = 'padding:6px 16px 0;font-size:11.5px;color:#94a3b8;';
-      status.textContent = 'Type at least 2 characters to search local transcripts.';
+      status.textContent = tr('Type at least 2 characters to search local transcripts.', 'Nhập ít nhất 2 ký tự để tìm trong transcript cục bộ.');
       dialog.appendChild(status);
 
       const body = document.createElement('div');
@@ -168,23 +170,26 @@
         const q = input.value.trim();
         if (q.length < 2 && !/[^\x00-\x7f]/.test(q)) {
           body.textContent = '';
-          status.textContent = 'Type at least 2 characters to search local transcripts.';
+          status.textContent = tr('Type at least 2 characters to search local transcripts.', 'Nhập ít nhất 2 ký tự để tìm trong transcript cục bộ.');
           return;
         }
         const mySeq = ++reqSeq;
-        status.textContent = 'Searching with Rust engine...';
+        status.textContent = tr('Searching with Rust engine...', 'Đang tìm bằng Rust engine...');
         try {
           const t0 = performance.now();
           const res = await callRpc({ action: 'search', query: q, scope, maxResults: 40 });
           if (mySeq !== reqSeq || disposed) return;
           const elapsed = Math.round(performance.now() - t0);
           const hits = Array.isArray(res?.results) ? res.results : [];
-          status.textContent = `${hits.length} match(es) across ${res?.scannedConversations || 0} conversation(s) in ${elapsed} ms${res?.truncated ? ' (truncated)' : ''}`;
+          status.textContent = tr(
+            `${hits.length} match(es) across ${res?.scannedConversations || 0} conversation(s) in ${elapsed} ms${res?.truncated ? ' (truncated)' : ''}`,
+            `${hits.length} kết quả trên ${res?.scannedConversations || 0} hội thoại trong ${elapsed} ms${res?.truncated ? ' (đã rút gọn)' : ''}`
+          );
           body.textContent = '';
           if (!hits.length) {
             const empty = document.createElement('div');
             empty.style.cssText = 'color:#94a3b8;font-size:12.5px;padding:12px 0;';
-            empty.textContent = 'No matching transcript entries found.';
+            empty.textContent = tr('No matching transcript entries found.', 'Không tìm thấy mục transcript phù hợp.');
             body.appendChild(empty);
             return;
           }
@@ -213,7 +218,7 @@
             copyBtn.addEventListener('click', () => {
               const payload = hit.copyText || hit.snippet || '';
               try { navigator.clipboard?.writeText(payload); } catch (e) {}
-              copyBtn.textContent = 'Copied!';
+              copyBtn.textContent = tr('Copied!', 'Đã copy!');
               setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
             });
             meta.appendChild(left);
@@ -228,7 +233,7 @@
           }
         } catch (err) {
           if (mySeq !== reqSeq) return;
-          status.textContent = `Search error: ${err?.message || 'unavailable'}`;
+          status.textContent = `${tr('Search error', 'Lỗi tìm kiếm')}: ${err?.message || tr('unavailable', 'không khả dụng')}`;
         }
       }
 
@@ -242,7 +247,7 @@
 
     async function openExport(preferredId) {
       if (disposed || !cfg.markdownExport) return;
-      const dialog = buildDialogShell('📄 Export Conversation Markdown & Stats (Pure Rust)');
+      const dialog = buildDialogShell(tr('📄 Export Conversation Markdown & Stats (Pure Rust)', '📄 Xuất hội thoại Markdown & Thống kê (Pure Rust)'));
       const myModal = modalEl;
       let selectedId = preferredId || currentConversationIdFromUrl();
       let statsSeq = 0;
@@ -256,7 +261,9 @@
       convSelect.style.colorScheme = 'dark';
       const optLatest = document.createElement('option');
       optLatest.value = selectedId;
-      optLatest.textContent = selectedId === 'latest' ? 'Latest active conversation' : `Current (${selectedId.slice(0, 12)}...)`;
+      optLatest.textContent = selectedId === 'latest'
+        ? tr('Latest active conversation', 'Hội thoại hoạt động gần nhất')
+        : `${tr('Current', 'Hiện tại')} (${selectedId.slice(0, 12)}...)`;
       convSelect.appendChild(optLatest);
       bar.appendChild(convSelect);
 
@@ -270,8 +277,8 @@
         bar.appendChild(lbl);
         return cb;
       };
-      const toolsCb = mkCheck('Include Tools');
-      const thinkCb = mkCheck('Include Thinking');
+      const toolsCb = mkCheck(tr('Include Tools', 'Kèm Tools'));
+      const thinkCb = mkCheck(tr('Include Thinking', 'Kèm Thinking'));
       dialog.appendChild(bar);
 
       const body = document.createElement('div');
@@ -282,7 +289,7 @@
 
       const statusMsg = document.createElement('div');
       statusMsg.style.cssText = 'font-size:12px;color:#94a3b8;';
-      statusMsg.textContent = 'Loading conversation stats...';
+      statusMsg.textContent = tr('Loading conversation stats...', 'Đang tải thống kê hội thoại...');
       body.appendChild(statusMsg);
 
       const actions = document.createElement('div');
@@ -290,7 +297,7 @@
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
       dlBtn.className = 'agy-tr-btn agy-tr-btn-primary';
-      dlBtn.textContent = '⬇ Download .md';
+      dlBtn.textContent = tr('⬇ Download .md', '⬇ Tải xuống .md');
       const copyMdBtn = document.createElement('button');
       copyMdBtn.type = 'button';
       copyMdBtn.className = 'agy-tr-btn';
@@ -298,7 +305,7 @@
       const copyPathBtn = document.createElement('button');
       copyPathBtn.type = 'button';
       copyPathBtn.className = 'agy-tr-btn';
-      copyPathBtn.textContent = '📁 Copy Transcript Path';
+      copyPathBtn.textContent = tr('📁 Copy Transcript Path', '📁 Copy đường dẫn Transcript');
       actions.appendChild(dlBtn);
       actions.appendChild(copyMdBtn);
       actions.appendChild(copyPathBtn);
@@ -307,21 +314,21 @@
 
       async function loadStats() {
         const mySeq = ++statsSeq;
-        statusMsg.textContent = 'Reading local transcript stats...';
+        statusMsg.textContent = tr('Reading local transcript stats...', 'Đang đọc thống kê transcript cục bộ...');
         statsWrap.textContent = '';
         try {
           const st = await callRpc({ action: 'stats', conversationId: convSelect.value });
           if (isStale() || mySeq !== statsSeq) return;
           if (!st?.ok) {
-            statusMsg.textContent = `Unavailable: ${st?.error || 'no transcript found'}`;
+            statusMsg.textContent = `${tr('Unavailable', 'Không khả dụng')}: ${st?.error || tr('no transcript found', 'không tìm thấy transcript')}`;
             return;
           }
           const items = [
-            ['Turns', String(st.turnCount ?? 0)],
+            [tr('Turns', 'Lượt'), String(st.turnCount ?? 0)],
             ['Steps', String(st.stepCount ?? 0)],
             ['Tools', String(st.tools?.total ?? 0)],
-            ['Est. Tokens', `~${Number(st.estTotalTokens || 0).toLocaleString()}`],
-            ['Errors', String(st.errorCount ?? 0)]
+            [tr('Est. Tokens', 'Ước lượng Tokens'), `~${Number(st.estTotalTokens || 0).toLocaleString()}`],
+            [tr('Errors', 'Lỗi'), String(st.errorCount ?? 0)]
           ];
           for (const [lbl, val] of items) {
             const box = document.createElement('div');
@@ -339,13 +346,13 @@
           statusMsg.textContent = `${st.title || st.conversationId} (${st.transcriptPath || ''})`;
         } catch (err) {
           if (isStale() || mySeq !== statsSeq) return;
-          statusMsg.textContent = `Stats error: ${err?.message || 'failed'}`;
+          statusMsg.textContent = `${tr('Stats error', 'Lỗi thống kê')}: ${err?.message || tr('failed', 'thất bại')}`;
         }
       }
 
       async function runExport(mode) {
         const mySeq = ++exportSeq;
-        statusMsg.textContent = 'Generating Markdown in Rust...';
+        statusMsg.textContent = tr('Generating Markdown in Rust...', 'Đang tạo Markdown bằng Rust...');
         try {
           const res = await callRpc({
             action: 'export',
@@ -355,12 +362,15 @@
           }, 15000);
           if (isStale() || mySeq !== exportSeq) return;
           if (!res?.ok || !res.markdown) {
-            statusMsg.textContent = `Export failed: ${res?.error || 'empty'}`;
+            statusMsg.textContent = `${tr('Export failed', 'Xuất thất bại')}: ${res?.error || tr('empty', 'rỗng')}`;
             return;
           }
           if (mode === 'copy') {
             await navigator.clipboard?.writeText(res.markdown);
-            if (!isStale()) statusMsg.textContent = `Copied Markdown (${res.turnCount} turns, ~${res.estTokens} tokens).`;
+            if (!isStale()) statusMsg.textContent = tr(
+              `Copied Markdown (${res.turnCount} turns, ~${res.estTokens} tokens).`,
+              `Đã copy Markdown (${res.turnCount} lượt, ~${res.estTokens} tokens).`
+            );
           } else {
             const blob = new Blob([res.markdown], { type: 'text/markdown;charset=utf-8' });
             const url = URL.createObjectURL(blob);
@@ -371,11 +381,14 @@
             a.click();
             a.remove();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
-            statusMsg.textContent = `Downloaded ${res.filename} (${res.turnCount} turns).`;
+            statusMsg.textContent = tr(
+              `Downloaded ${res.filename} (${res.turnCount} turns).`,
+              `Đã tải xuống ${res.filename} (${res.turnCount} lượt).`
+            );
           }
         } catch (err) {
           if (isStale() || mySeq !== exportSeq) return;
-          statusMsg.textContent = `Export error: ${err?.message || 'failed'}`;
+          statusMsg.textContent = `${tr('Export error', 'Lỗi xuất file')}: ${err?.message || tr('failed', 'thất bại')}`;
         }
       }
 
@@ -387,10 +400,10 @@
           if (isStale()) return;
           if (res?.ok && res.path) {
             await navigator.clipboard?.writeText(res.path);
-            if (!isStale()) statusMsg.textContent = `Copied path: ${res.path}`;
+            if (!isStale()) statusMsg.textContent = `${tr('Copied path', 'Đã copy đường dẫn')}: ${res.path}`;
           }
         } catch (err) {
-          if (!isStale()) statusMsg.textContent = `Copy path failed: ${err?.message || 'error'}`;
+          if (!isStale()) statusMsg.textContent = `${tr('Copy path failed', 'Copy đường dẫn thất bại')}: ${err?.message || tr('error', 'lỗi')}`;
         }
       });
       convSelect.addEventListener('change', () => void loadStats());

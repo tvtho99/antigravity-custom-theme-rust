@@ -203,9 +203,20 @@ fn default_max_context_for_model(model: &str) -> u64 {
     }
 }
 
+fn is_user_input_step(st: &Value) -> bool {
+    let sc = st.get("stepCase").and_then(Value::as_str).unwrap_or("");
+    if sc == "userInput" {
+        return true;
+    }
+    if let Some(t) = st.get("type").and_then(Value::as_str) {
+        return t.contains("USER_INPUT");
+    }
+    sc.is_empty() && st.get("type").and_then(Value::as_u64) == Some(14)
+}
+
 /// Computes normalized speed (windowTps / latestTps / sessionTps / peakTps),
-/// TTFT, prompt cache hit rate + break detection, and context window occupancy
-/// from a projected `GetCascadeTrajectory` response.
+/// TTFT, prompt cache hit rate + break detection, context window occupancy,
+/// and current-turn token totals from a projected `GetCascadeTrajectory` response.
 pub fn compute_trajectory_metrics(response: &Value) -> Value {
     let traj = response.get("trajectory").unwrap_or(response);
     let steps = traj
@@ -222,11 +233,20 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
     let mut samples: Vec<Sample> = Vec::with_capacity(gms.len());
     let mut seen_ids: HashSet<String> = HashSet::new();
 
+    let last_user_idx = steps.iter().rposition(is_user_input_step);
+    let mut in_current_turn = last_user_idx.is_none();
+
     let mut total_input: u64 = 0;
     let mut total_output: u64 = 0;
     let mut total_cache_read: u64 = 0;
     let mut total_cache_write: u64 = 0;
     let mut total_uncached: u64 = 0;
+    let mut turn_input: u64 = 0;
+    let mut turn_output: u64 = 0;
+    let mut turn_cache_read: u64 = 0;
+    let mut turn_cache_write: u64 = 0;
+    let mut turn_uncached: u64 = 0;
+    let mut turn_requests: u64 = 0;
     let mut ttft_sum: f64 = 0.0;
     let mut ttft_count: u64 = 0;
     let mut latest_ttft: Option<f64> = None;
@@ -339,6 +359,28 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
         let decode_tokens = output.or(response_tokens);
         if let Some(o) = decode_tokens {
             total_output = total_output.saturating_add(o);
+        }
+
+        let belongs_to_turn = match last_user_idx {
+            Some(u) if !step_indices.is_empty() => {
+                let after = step_indices.iter().any(|&si| si > u);
+                if after {
+                    in_current_turn = true;
+                }
+                after
+            }
+            Some(_) => in_current_turn,
+            None => true,
+        };
+        if belongs_to_turn {
+            turn_requests += 1;
+            turn_uncached = turn_uncached.saturating_add(uncached);
+            turn_cache_read = turn_cache_read.saturating_add(cache_read);
+            turn_cache_write = turn_cache_write.saturating_add(cache_write);
+            turn_input = turn_input.saturating_add(req_in);
+            if let Some(o) = decode_tokens {
+                turn_output = turn_output.saturating_add(o);
+            }
         }
 
         let duration = parse_duration_seconds(chat.get("streamingDuration"));
@@ -505,17 +547,11 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
         })
     });
 
-    let rounds = steps
-        .iter()
-        .filter(|s| {
-            let t = s.get("type").and_then(Value::as_str).unwrap_or("");
-            let sc = s.get("stepCase").and_then(Value::as_str).unwrap_or("");
-            t.contains("USER_INPUT") || sc == "userInput"
-        })
-        .count() as u64;
+    let rounds = steps.iter().filter(|s| is_user_input_step(s)).count() as u64;
 
     let session_cache_hit = (total_input > 0).then(|| (total_cache_read as f64) / (total_input as f64));
     let total_tokens = total_input.saturating_add(total_output);
+    let turn_tokens = turn_input.saturating_add(turn_output);
 
     json!({
         "conversationId": traj.get("cascadeId").and_then(Value::as_str),
@@ -536,6 +572,7 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
         "modelSeconds": round2(model_seconds),
         "streamingSeconds": round2(streaming_seconds),
         "totalTokens": total_tokens,
+        "turnTokens": turn_tokens,
         "tokens": {
             "inputTokens": total_input,
             "outputTokens": total_output,
@@ -543,6 +580,16 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
             "cachedTokens": total_cache_read,
             "cacheWriteTokens": total_cache_write,
             "totalTokens": total_tokens,
+        },
+        "currentTurn": {
+            "turnIndex": rounds,
+            "requests": turn_requests,
+            "inputTokens": turn_input,
+            "outputTokens": turn_output,
+            "uncachedTokens": turn_uncached,
+            "cachedTokens": turn_cache_read,
+            "cacheWriteTokens": turn_cache_write,
+            "totalTokens": turn_tokens,
         },
         "cache": {
             "hitRate": session_cache_hit.map(round4),
@@ -878,6 +925,103 @@ mod tests {
         assert_eq!(m["cache"]["breakCount"].as_u64(), Some(1));
         assert_eq!(m["context"]["usedPct"].as_u64(), Some(12));
         assert_eq!(m["rounds"].as_u64(), Some(1));
+        assert_eq!(m["turnTokens"].as_u64(), m["totalTokens"].as_u64());
+        assert_eq!(m["currentTurn"]["requests"].as_u64(), Some(3));
+    }
+
+    #[test]
+    fn current_turn_tokens_isolate_latest_user_prompt_and_reset_to_zero() {
+        let base_gm = |rid: &str, si: Vec<u64>, inp: &str, cr: &str, cw: &str, out: &str| {
+            json!({
+                "stepIndices": si,
+                "chatModel": {
+                    "modelDisplayName": "Gemini 4 Neon (High)",
+                    "streamingDuration": "1.0s",
+                    "usage": {
+                        "responseId": rid,
+                        "inputTokens": inp,
+                        "cacheReadTokens": cr,
+                        "cacheWriteTokens": cw,
+                        "outputTokens": out,
+                    }
+                }
+            })
+        };
+
+        // Turn 1 finished (2 requests: 10,500 + 12,300 = 22,800)
+        let turn1 = json!({
+            "trajectory": {
+                "steps": [
+                    { "type": 14, "stepCase": "userInput" },
+                    { "type": 15, "stepCase": "plannerResponse" },
+                    { "type": 8, "stepCase": "viewFile" },
+                    { "type": 15, "stepCase": "plannerResponse" }
+                ],
+                "generatorMetadata": [
+                    base_gm("r1", vec![1, 2], "1000", "9000", "200", "300"),
+                    base_gm("r2", vec![3], "800", "11000", "0", "500")
+                ]
+            }
+        });
+        let m1 = compute_trajectory_metrics(&turn1);
+        assert_eq!(m1["rounds"].as_u64(), Some(1));
+        assert_eq!(m1["totalTokens"].as_u64(), Some(22_800));
+        assert_eq!(m1["turnTokens"].as_u64(), Some(22_800));
+        assert_eq!(m1["currentTurn"]["requests"].as_u64(), Some(2));
+
+        // User sends question 2 -> new userInput at index 4, no GM after it yet -> resets to 0
+        let turn2_start = json!({
+            "trajectory": {
+                "steps": [
+                    { "type": 14, "stepCase": "userInput" },
+                    { "type": 15, "stepCase": "plannerResponse" },
+                    { "type": 8, "stepCase": "viewFile" },
+                    { "type": 15, "stepCase": "plannerResponse" },
+                    { "type": 14, "stepCase": "userInput" }
+                ],
+                "generatorMetadata": [
+                    base_gm("r1", vec![1, 2], "1000", "9000", "200", "300"),
+                    base_gm("r2", vec![3], "800", "11000", "0", "500")
+                ]
+            }
+        });
+        let m2_start = compute_trajectory_metrics(&turn2_start);
+        assert_eq!(m2_start["rounds"].as_u64(), Some(2));
+        assert_eq!(m2_start["totalTokens"].as_u64(), Some(22_800));
+        assert_eq!(m2_start["turnTokens"].as_u64(), Some(0));
+        assert_eq!(m2_start["currentTurn"]["requests"].as_u64(), Some(0));
+        assert_eq!(m2_start["currentTurn"]["turnIndex"].as_u64(), Some(2));
+
+        // Turn 2 accumulates new requests (15,000 + 16,400 = 31,400), including trailing empty stepIndices
+        let turn2_live = json!({
+            "trajectory": {
+                "steps": [
+                    { "type": 14, "stepCase": "userInput" },
+                    { "type": 15, "stepCase": "plannerResponse" },
+                    { "type": 8, "stepCase": "viewFile" },
+                    { "type": 15, "stepCase": "plannerResponse" },
+                    { "type": 14, "stepCase": "userInput" },
+                    { "type": 15, "stepCase": "plannerResponse" },
+                    { "type": 15, "stepCase": "plannerResponse" }
+                ],
+                "generatorMetadata": [
+                    base_gm("r1", vec![1, 2], "1000", "9000", "200", "300"),
+                    base_gm("r2", vec![3], "800", "11000", "0", "500"),
+                    base_gm("r3", vec![5], "1500", "13000", "100", "400"),
+                    base_gm("r4", vec![], "1200", "14500", "0", "700")
+                ]
+            }
+        });
+        let m2_live = compute_trajectory_metrics(&turn2_live);
+        assert_eq!(m2_live["rounds"].as_u64(), Some(2));
+        assert_eq!(m2_live["totalTokens"].as_u64(), Some(54_200));
+        assert_eq!(m2_live["turnTokens"].as_u64(), Some(31_400));
+        assert_eq!(m2_live["currentTurn"]["inputTokens"].as_u64(), Some(30_300));
+        assert_eq!(m2_live["currentTurn"]["outputTokens"].as_u64(), Some(1_100));
+        assert_eq!(m2_live["currentTurn"]["cachedTokens"].as_u64(), Some(27_500));
+        assert_eq!(m2_live["currentTurn"]["uncachedTokens"].as_u64(), Some(2_700));
+        assert_eq!(m2_live["currentTurn"]["cacheWriteTokens"].as_u64(), Some(100));
+        assert_eq!(m2_live["currentTurn"]["requests"].as_u64(), Some(2));
     }
 
     #[test]
