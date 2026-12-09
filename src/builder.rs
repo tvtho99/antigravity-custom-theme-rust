@@ -10,7 +10,14 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
+
+pub const PRELUDE_FILES: [&str; 4] = [
+    "dom_bus.js",
+    "host_selectors.js",
+    "studio_meta.js",
+    "studio_interactive.js",
+];
 
 pub const ASSET_KEYS: [&str; 5] = [
     "wallpaper",
@@ -322,7 +329,7 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut prelude = String::new();
-    for rel in ["dom_bus.js", "host_selectors.js", "studio_meta.js", "studio_interactive.js"] {
+    for rel in PRELUDE_FILES {
         let p = engine_dir.join(rel);
         if p.is_file() {
             let src = String::from_utf8(read_bounded_file(&p, 256 * 1024)?)?;
@@ -378,6 +385,110 @@ pub fn build_payload(opts: &BuildOptions) -> Result<BuildReport> {
         channels,
         elapsed_ms: started.elapsed().as_millis(),
     })
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+fn any_file_newer_than(dir: &Path, baseline: SystemTime) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            if any_file_newer_than(&entry.path(), baseline) {
+                return true;
+            }
+        } else if meta.is_file() && meta.modified().map_or(true, |t| t > baseline) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `dist/theme_payload.js` or any compiled `dist/channels/*.js`
+/// bundle is missing or older than its corresponding source files.
+pub fn payload_needs_rebuild(paths: &crate::paths::AppPaths) -> bool {
+    if !paths.payload_js.is_file() {
+        return true;
+    }
+    if !paths.themes_json.is_file() || !paths.engine_js.is_file() {
+        return false;
+    }
+    let Some(payload_mtime) = file_mtime(&paths.payload_js) else {
+        return true;
+    };
+    if file_mtime(&paths.themes_json).map_or(true, |t| t > payload_mtime)
+        || file_mtime(&paths.engine_js).map_or(true, |t| t > payload_mtime)
+    {
+        return true;
+    }
+
+    let engine_dir = paths
+        .engine_js
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for rel in PRELUDE_FILES {
+        let prelude_path = engine_dir.join(rel);
+        if prelude_path.is_file()
+            && file_mtime(&prelude_path).map_or(true, |t| t > payload_mtime)
+        {
+            return true;
+        }
+    }
+
+    let themes_dir = paths
+        .themes_json
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if any_file_newer_than(&themes_dir.join("assets"), payload_mtime) {
+        return true;
+    }
+
+    if paths.engine_channels_dir.is_dir() {
+        let mut any_src_channel = false;
+        for id in crate::channels::ChannelId::ALL {
+            let src_files: Vec<PathBuf> = id
+                .source_files()
+                .iter()
+                .map(|rel| paths.engine_channels_dir.join(rel))
+                .filter(|p| p.is_file())
+                .collect();
+            if src_files.is_empty() {
+                continue;
+            }
+            any_src_channel = true;
+            let dist_file = crate::channels::channel_dist_path(&paths.dist_channels_dir, id);
+            if !dist_file.is_file() {
+                return true;
+            }
+            let Some(dist_mtime) = file_mtime(&dist_file) else {
+                return true;
+            };
+            if src_files
+                .iter()
+                .any(|src| file_mtime(src).map_or(true, |t| t > dist_mtime))
+            {
+                return true;
+            }
+        }
+        if any_src_channel
+            && !crate::channels::channel_manifest_path(&paths.dist_channels_dir).is_file()
+        {
+            return true;
+        }
+    }
+
+    false
 }
 
 pub fn list_themes(themes_path: &Path) -> Result<Vec<ThemeSummary>> {
@@ -445,5 +556,97 @@ mod tests {
         fs::remove_dir(selected).unwrap();
         fs::remove_dir(directory).unwrap();
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn payload_needs_rebuild_detects_missing_channels_and_newer_prelude_or_channel_sources() {
+        let root = std::env::temp_dir().join(format!("agy-stale-check-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("themes").join("assets")).unwrap();
+        fs::create_dir_all(root.join("engine").join("channels")).unwrap();
+
+        fs::write(
+            root.join("themes").join("themes.json"),
+            r#"{"Sample":{"concept":"Test"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("engine").join("core.js"),
+            "const THEMES = /*__THEMES_PLACEHOLDER__*/{};",
+        )
+        .unwrap();
+        fs::write(
+            root.join("engine").join("studio_meta.js"),
+            "window.__AGY_STUDIO_META__ = {};",
+        )
+        .unwrap();
+        fs::write(
+            root.join("engine").join("channels").join("mascot_hop.js"),
+            "window.__AGY_MASCOT_HOP__ = true;",
+        )
+        .unwrap();
+
+        let paths = crate::paths::AppPaths::discover(Some(&root));
+        assert!(payload_needs_rebuild(&paths));
+
+        let build_opts = BuildOptions {
+            themes_path: paths.themes_json.clone(),
+            engine_path: paths.engine_js.clone(),
+            out_path: paths.payload_js.clone(),
+            max_dim: DEFAULT_MAX_DIM,
+        };
+        build_payload(&build_opts).unwrap();
+        assert!(!payload_needs_rebuild(&paths));
+
+        // Deleting a compiled channel bundle triggers rebuild even when payload exists
+        let mascot_dist = crate::channels::channel_dist_path(
+            &paths.dist_channels_dir,
+            crate::channels::ChannelId::Mascot,
+        );
+        fs::remove_file(&mascot_dist).unwrap();
+        assert!(payload_needs_rebuild(&paths));
+
+        build_payload(&build_opts).unwrap();
+        assert!(!payload_needs_rebuild(&paths));
+
+        // Older payload relative to prelude file triggers rebuild, and rebuilding clears it
+        let past = SystemTime::now() - std::time::Duration::from_secs(60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&paths.payload_js)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        assert!(payload_needs_rebuild(&paths));
+
+        build_payload(&build_opts).unwrap();
+        assert!(!payload_needs_rebuild(&paths));
+
+        // Older compiled channel bundle relative to channel source triggers rebuild
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&mascot_dist)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        assert!(payload_needs_rebuild(&paths));
+
+        build_payload(&build_opts).unwrap();
+        assert!(!payload_needs_rebuild(&paths));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn payload_needs_rebuild_skips_when_only_prebuilt_payload_exists() {
+        let root = std::env::temp_dir().join(format!("agy-prebuilt-only-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("dist")).unwrap();
+        fs::write(root.join("dist").join("theme_payload.js"), "// prebuilt").unwrap();
+
+        let paths = crate::paths::AppPaths::discover(Some(&root));
+        assert!(!payload_needs_rebuild(&paths));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

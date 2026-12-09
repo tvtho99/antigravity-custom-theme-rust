@@ -3378,3 +3378,67 @@ test('telemetry_bar displays per-turn total tokens, resets to 0 on new turn, and
 
   ctrl.dispose();
 });
+
+test('sidebar quota card mounts above horizontal settings row in vertical footer', () => {
+  const ui = renderer();
+  let mountedCard = null;
+  const footerInsertCalls = [];
+  const rowInsertCalls = [];
+
+  const footerCol = {
+    className: 'flex flex-col gap-px pt-2 px-2',
+    children: [],
+    parentElement: { className: 'h-full w-full flex flex-col pb-2 bg-sidebar' },
+    insertBefore(el, ref) {
+      footerInsertCalls.push({ el, ref });
+      el.parentElement = footerCol;
+      const idx = footerCol.children.indexOf(ref);
+      if (idx >= 0) footerCol.children.splice(idx, 0, el);
+      else footerCol.children.push(el);
+      mountedCard = el;
+    },
+  };
+  const settingsRow = {
+    className: 'flex items-center min-w-0',
+    parentElement: footerCol,
+    children: [],
+    insertBefore(el, ref) {
+      rowInsertCalls.push({ el, ref });
+      el.parentElement = settingsRow;
+      settingsRow.children.push(el);
+    },
+  };
+  const settingsBtn = {
+    parentElement: settingsRow,
+    textContent: 'Settings',
+  };
+  settingsRow.children.push(settingsBtn);
+  footerCol.children.push(settingsRow);
+
+  const sidebar = {
+    querySelector: (sel) => sel === '[data-testid="settings-button"]' ? settingsBtn : null,
+    querySelectorAll: () => [],
+  };
+  ui.document.querySelector = (sel) => sel === '[data-testid="sidebar-split"] > :first-child' ? sidebar : null;
+  ui.document.getElementById = (id) => id === 'agy-quota-sidebar-card' ? mountedCard : null;
+  ui.document.createElement = () => ({
+    style: {},
+    dataset: {},
+    innerHTML: '',
+    querySelector: () => null,
+    remove() { mountedCard = null; },
+  });
+
+  const now = 1_764_500_000_000;
+  assert.equal(ui.window.__ANTIGRAVITY_RECEIVE_QUOTA__({
+    syncedAt: now,
+    plan: 'Pro',
+    groups: [{ fullLabel: 'Gemini Models', fiveHour: { pct: 92, refreshAt: now + 3_600_000 }, weekly: { pct: 98, refreshAt: null } }],
+  }), true);
+
+  assert.equal(rowInsertCalls.length, 0, 'must not mount inside horizontal flex row');
+  assert.equal(footerInsertCalls.length, 1, 'should mount inside vertical flex-col footer');
+  assert.equal(footerInsertCalls[0].ref, settingsRow, 'should insert directly before horizontal settings row');
+  assert.equal(footerCol.children[0], mountedCard);
+  assert.equal(footerCol.children[1], settingsRow);
+});

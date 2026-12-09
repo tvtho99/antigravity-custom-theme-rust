@@ -1,5 +1,6 @@
-use crate::builder::{build_payload, BuildOptions, DEFAULT_MAX_DIM};
+use crate::builder::{build_payload, payload_needs_rebuild, BuildOptions, DEFAULT_MAX_DIM};
 use crate::cdp::{cleanup_open_pages_at, discover_session_pages};
+use crate::channels::{channel_dist_path, ChannelId};
 use crate::daemon_control::{check_legacy_pid, lock_command, request_stop, running_pid};
 use crate::paths::{read_verified_session, resolve_daemon_exe, AppPaths};
 use crate::sys::{process_memory_stats, spawn_detached};
@@ -125,8 +126,8 @@ pub fn start_daemon(paths: &AppPaths, watch_themes: bool) -> Result<u32> {
 
 fn start_daemon_inner(paths: &AppPaths, watch_themes: bool) -> Result<u32> {
     check_legacy_pid(paths)?;
-    if !paths.payload_js.is_file() {
-        println!("[agy-theme] dist/theme_payload.js missing; building payload...");
+    if payload_needs_rebuild(paths) {
+        println!("[agy-theme] Building dist/theme_payload.js and channel bundles...");
         let rep = build_payload(&BuildOptions {
             themes_path: paths.themes_json.clone(),
             engine_path: paths.engine_js.clone(),
@@ -134,10 +135,12 @@ fn start_daemon_inner(paths: &AppPaths, watch_themes: bool) -> Result<u32> {
             max_dim: DEFAULT_MAX_DIM,
         })?;
         println!(
-            "[agy-theme] Built {} ({:.1} KB in {} ms).",
+            "[agy-theme] Built {} ({:.1} KB in {} ms) with {} theme(s) + {} channel(s).",
             rep.out_path.display(),
             rep.size_bytes as f64 / 1024.0,
-            rep.elapsed_ms
+            rep.elapsed_ms,
+            rep.theme_names.len(),
+            rep.channels.len()
         );
     }
 
@@ -181,14 +184,25 @@ fn start_daemon_inner(paths: &AppPaths, watch_themes: bool) -> Result<u32> {
 
 pub fn print_status(paths: &AppPaths) {
     println!("Root:        {}", paths.root.display());
-    println!(
-        "Payload:     {} ({})",
-        paths.payload_js.display(),
-        if let Ok(m) = fs::metadata(&paths.payload_js) {
-            format!("{:.1} KB", m.len() as f64 / 1024.0)
+    let payload_state = if let Ok(m) = fs::metadata(&paths.payload_js) {
+        let stale_hint = if payload_needs_rebuild(paths) {
+            ", stale (run 'agy-theme build' or 'agy-theme install')"
         } else {
-            "not built".to_string()
-        }
+            ""
+        };
+        format!("{:.1} KB{stale_hint}", m.len() as f64 / 1024.0)
+    } else {
+        "not built".to_string()
+    };
+    println!("Payload:     {} ({payload_state})", paths.payload_js.display());
+
+    let built_channels = ChannelId::ALL
+        .iter()
+        .filter(|&&id| channel_dist_path(&paths.dist_channels_dir, id).is_file())
+        .count();
+    println!(
+        "Channels:    {built_channels}/{} built",
+        ChannelId::ALL.len()
     );
 
     let daemon = running_pid(paths);
@@ -230,8 +244,8 @@ pub fn print_status(paths: &AppPaths) {
 pub fn install(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Result<()> {
     let _operation = lock_command(paths)?;
     check_legacy_pid(paths)?;
-    if !paths.payload_js.is_file() {
-        println!("[install] Building dist/theme_payload.js...");
+    if !paths.payload_js.is_file() || (paths.themes_json.is_file() && paths.engine_js.is_file()) {
+        println!("[install] Building dist/theme_payload.js and channel bundles...");
         let rep = build_payload(&BuildOptions {
             themes_path: paths.themes_json.clone(),
             engine_path: paths.engine_js.clone(),
@@ -239,11 +253,12 @@ pub fn install(paths: &AppPaths, no_startup: bool, watch_themes: bool) -> Result
             max_dim: DEFAULT_MAX_DIM,
         })?;
         println!(
-            "[install] Built {} ({:.1} KB in {} ms) with {} theme(s).",
+            "[install] Built {} ({:.1} KB in {} ms) with {} theme(s) + {} channel(s).",
             rep.out_path.display(),
             rep.size_bytes as f64 / 1024.0,
             rep.elapsed_ms,
-            rep.theme_names.len()
+            rep.theme_names.len(),
+            rep.channels.len()
         );
     }
 

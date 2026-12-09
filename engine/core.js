@@ -1992,6 +1992,10 @@
       }
       ` : ''}
       #agy-quota-sidebar-card {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        flex-shrink: 0;
         background: ${mainTheme.frameBg};
         border-radius: 13px;
         padding: 1.25px;
@@ -4987,6 +4991,55 @@
     }
   }
 
+  function isHorizontalFlexContainer(el) {
+    if (!el) return false;
+    try {
+      const getCS = typeof getComputedStyle === 'function'
+        ? getComputedStyle
+        : (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' ? window.getComputedStyle : null);
+      const cs = getCS ? getCS(el) : null;
+      if (
+        cs &&
+        (cs.display === 'flex' || cs.display === 'inline-flex') &&
+        cs.flexDirection !== 'column' &&
+        cs.flexDirection !== 'column-reverse'
+      ) {
+        return true;
+      }
+    } catch {}
+    if (typeof el.className === 'string') {
+      const tokens = el.className.trim().split(/\s+/);
+      if (
+        (tokens.includes('flex') || tokens.includes('inline-flex')) &&
+        !tokens.includes('flex-col') &&
+        !tokens.includes('flex-col-reverse')
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function resolveSidebarQuotaAnchor(settingsBtn) {
+    if (!settingsBtn || !settingsBtn.parentElement) return null;
+    let beforeNode = settingsBtn;
+    let container = settingsBtn.parentElement;
+    for (let depth = 0; depth < 2; depth++) {
+      if (
+        !isHorizontalFlexContainer(container) ||
+        !container.parentElement ||
+        typeof container.parentElement.insertBefore !== 'function' ||
+        container.parentElement === document.body ||
+        container.parentElement === document.documentElement
+      ) {
+        break;
+      }
+      beforeNode = container;
+      container = container.parentElement;
+    }
+    return { container, beforeNode };
+  }
+
   function injectOrUpdateSidebarQuotaCard() {
     const st = getState();
     const existing = document.getElementById('agy-quota-sidebar-card');
@@ -4996,15 +5049,16 @@
     }
 
     const settingsBtn = findSidebarSettingsButton();
-    if (!settingsBtn || !settingsBtn.parentElement) return;
+    const anchor = resolveSidebarQuotaAnchor(settingsBtn);
+    if (!anchor) return;
 
     let card = existing;
-    if (!card || card.parentElement !== settingsBtn.parentElement) {
+    if (!card || card.parentElement !== anchor.container) {
       if (card) card.remove();
       card = document.createElement('div');
       card.id = 'agy-quota-sidebar-card';
       card.style.cssText = 'font-family: system-ui, -apple-system, sans-serif; user-select: none;';
-      settingsBtn.parentElement.insertBefore(card, settingsBtn);
+      anchor.container.insertBefore(card, anchor.beforeNode);
     }
 
     const lang = getUiLang(st);

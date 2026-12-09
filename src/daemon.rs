@@ -1,5 +1,6 @@
 use crate::builder::{
-    build_payload, read_bounded_file, BuildOptions, DEFAULT_MAX_DIM, MAX_PAYLOAD_BYTES,
+    build_payload, payload_needs_rebuild, read_bounded_file, BuildOptions, DEFAULT_MAX_DIM,
+    MAX_PAYLOAD_BYTES,
 };
 use crate::cdp::{
     connect_ws_checked, discover_session_pages, is_quota_sync_target, refresh_quota_in_background,
@@ -920,10 +921,50 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         opts.echo_stdout,
     );
 
+    if paths.themes_json.is_file() && paths.engine_js.is_file() && payload_needs_rebuild(&paths) {
+        let build_opts = BuildOptions {
+            themes_path: paths.themes_json.clone(),
+            engine_path: paths.engine_js.clone(),
+            out_path: paths.payload_js.clone(),
+            max_dim: DEFAULT_MAX_DIM,
+        };
+        match build_payload(&build_opts) {
+            Ok(rep) => append_log(
+                &paths.log_file,
+                &format!(
+                    "Rebuilt stale payload on startup ({:.1} KB + {} channels in {} ms).",
+                    rep.size_bytes as f64 / 1024.0,
+                    rep.channels.len(),
+                    rep.elapsed_ms
+                ),
+                opts.echo_stdout,
+            ),
+            Err(e) => append_log(
+                &paths.log_file,
+                &format!("Startup payload rebuild failed: {e}"),
+                opts.echo_stdout,
+            ),
+        }
+    }
+
+    let engine_dir = paths
+        .engine_js
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let themes_assets_dir = paths
+        .themes_json
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("assets");
+
     let mut last_session = None;
     let mut last_payload_stamp = file_stamp(&paths.payload_js);
     let mut last_themes_stamp = file_stamp(&paths.themes_json);
-    let mut last_engine_stamp = file_stamp(&paths.engine_js);
+    let mut last_engine_dir_stamp = dir_stamp(&engine_dir);
+    let mut last_themes_assets_stamp = dir_stamp(&themes_assets_dir);
     let mut last_src_channels_stamp = dir_stamp(&paths.engine_channels_dir);
     let mut last_dist_channels_stamp = dir_stamp(&paths.dist_channels_dir);
     let custom_css_file = custom_css_path(&paths);
@@ -942,17 +983,20 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
     trim_working_set();
 
     while !SHUTDOWN.load(Ordering::Relaxed) && !daemon_lease.stop_requested() {
-        // Optional live auto-rebuild when themes/themes.json or engine/core.js changes.
+        // Optional live auto-rebuild when themes/themes.json, themes/assets/*, or engine/* changes.
         if opts.watch_themes {
             let cur_themes = file_stamp(&paths.themes_json);
-            let cur_engine = file_stamp(&paths.engine_js);
+            let cur_engine_dir = dir_stamp(&engine_dir);
+            let cur_themes_assets = dir_stamp(&themes_assets_dir);
             let cur_src_channels = dir_stamp(&paths.engine_channels_dir);
             if cur_themes != last_themes_stamp
-                || cur_engine != last_engine_stamp
+                || cur_engine_dir != last_engine_dir_stamp
+                || cur_themes_assets != last_themes_assets_stamp
                 || cur_src_channels != last_src_channels_stamp
             {
                 last_themes_stamp = cur_themes;
-                last_engine_stamp = cur_engine;
+                last_engine_dir_stamp = cur_engine_dir;
+                last_themes_assets_stamp = cur_themes_assets;
                 last_src_channels_stamp = cur_src_channels;
                 thread::sleep(Duration::from_millis(120));
                 let build_opts = BuildOptions {

@@ -92,7 +92,7 @@ Tạo ra 2 file thực thi siêu gọn:
 *(Hoặc dùng wrapper `powershell -File scripts\install-win.ps1`)*
 
 Lệnh `install` sẽ tự động:
-1. Build `dist\theme_payload.js` nếu chưa có.
+1. Biên dịch lại `dist\theme_payload.js` và các gói `dist\channels\*.js` mới nhất từ `engine/` và `themes/`.
 2. Giữ nguyên các shortcut Antigravity. Nếu dùng bản cũ từng sửa shortcut, kiểm tra thuộc tính Target và chỉ bỏ cờ debugging do lần cài cũ thêm.
 3. Đăng ký & khởi chạy ngay **Windows Scheduled Task (`AntigravityCustomTheme`)** chạy trực tiếp `agy-theme-daemon.exe` tách biệt khỏi vòng đời Antigravity (tự fallback sang Startup `.lnk` nếu không có quyền Task Scheduler; dùng `--no-startup` nếu chỉ muốn chạy phiên hiện tại).
 4. Xác nhận PID + lượng RAM tiêu thụ của daemon.

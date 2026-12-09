@@ -1,3 +1,4 @@
+use crate::builder::{build_payload, payload_needs_rebuild, BuildOptions, DEFAULT_MAX_DIM};
 use crate::config::is_reparse_point;
 use crate::installer::{read_running_pid, start_daemon, stop_daemon};
 use crate::paths::{configure_managed_session, AppPaths};
@@ -295,6 +296,22 @@ fn launch_in_account(
     let started_here = read_running_pid(&runtime).is_none();
     if started_here {
         start_daemon(&runtime, true)?;
+    } else if runtime.themes_json.is_file()
+        && runtime.engine_js.is_file()
+        && payload_needs_rebuild(&runtime)
+    {
+        let rep = build_payload(&BuildOptions {
+            themes_path: runtime.themes_json.clone(),
+            engine_path: runtime.engine_js.clone(),
+            out_path: runtime.payload_js.clone(),
+            max_dim: DEFAULT_MAX_DIM,
+        })?;
+        println!(
+            "[launch] Rebuilt stale payload ({:.1} KB + {} channels in {} ms).",
+            rep.size_bytes as f64 / 1024.0,
+            rep.channels.len(),
+            rep.elapsed_ms
+        );
     }
     if let Err(error) = ensure_default_sidebar_grouping(&profile) {
         eprintln!("[launch] Warning: could not seed default sidebar grouping: {error}");

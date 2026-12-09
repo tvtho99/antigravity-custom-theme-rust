@@ -18,6 +18,13 @@ if errorlevel 1 (
 
 rem Direct CLI pass-through if arguments were provided (e.g. agy-theme.bat install)
 if "%~1"=="" goto menu
+if /I "%~1"=="install" (
+    call :ensure_fresh_for_install
+    if errorlevel 1 (
+        popd >nul 2>&1
+        exit /b 1
+    )
+)
 "%CLI_EXE%" --root "%REPO_ROOT%" %*
 set "EXIT_CODE=%ERRORLEVEL%"
 popd >nul 2>&1
@@ -60,6 +67,12 @@ pause
 goto menu
 
 :do_install
+call :ensure_fresh_for_install
+if errorlevel 1 (
+    echo.
+    pause
+    goto menu
+)
 "%CLI_EXE%" --root "%REPO_ROOT%" install
 echo.
 echo [Luu y] Neu day la lan cai dau tien (Antigravity v2.33.0+):
@@ -94,6 +107,12 @@ pause
 goto menu
 
 :do_watch
+call :ensure_fresh_for_install
+if errorlevel 1 (
+    echo.
+    pause
+    goto menu
+)
 "%CLI_EXE%" --root "%REPO_ROOT%" install --watch-themes
 echo.
 pause
@@ -137,6 +156,31 @@ goto menu
 
 :do_exit
 popd >nul 2>&1
+exit /b 0
+
+:ensure_fresh_for_install
+if not exist "%REPO_ROOT%\Cargo.toml" exit /b 0
+where cargo >nul 2>&1
+if errorlevel 1 exit /b 0
+set "AGY_BAT_ROOT=%REPO_ROOT%"
+set "AGY_BAT_CLI=%CLI_EXE%"
+set "AGY_BAT_DAEMON=%DAEMON_EXE%"
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $cli=Get-Item -LiteralPath $env:AGY_BAT_CLI; $dmn=Get-Item -LiteralPath $env:AGY_BAT_DAEMON; $oldest=@($cli.LastWriteTimeUtc,$dmn.LastWriteTimeUtc)|Sort-Object|Select-Object -First 1; $inputs=@(Get-Item -LiteralPath (Join-Path $env:AGY_BAT_ROOT 'Cargo.toml')); $lock=Join-Path $env:AGY_BAT_ROOT 'Cargo.lock'; if(Test-Path -LiteralPath $lock){$inputs+=Get-Item -LiteralPath $lock}; $src=Join-Path $env:AGY_BAT_ROOT 'src'; if(Test-Path -LiteralPath $src){$inputs+=Get-ChildItem -LiteralPath $src -Recurse -File}; $newest=($inputs|Sort-Object LastWriteTimeUtc -Descending|Select-Object -First 1).LastWriteTimeUtc; if($newest -gt $oldest){exit 10}else{exit 0}"
+if errorlevel 10 goto do_stale_rebuild
+exit /b 0
+
+:do_stale_rebuild
+echo [Build] Phat hien ma nguon Rust moi hon binary, dang dung daemon va bien dich lai...
+"%CLI_EXE%" --root "%REPO_ROOT%" stop
+if errorlevel 1 (
+    echo [Loi] Khong xac nhan duoc daemon da dung.
+    exit /b 1
+)
+call cargo build --release --locked
+if errorlevel 1 (
+    echo [Loi] cargo build --release --locked that bai.
+    exit /b 1
+)
 exit /b 0
 
 :ensure_built
