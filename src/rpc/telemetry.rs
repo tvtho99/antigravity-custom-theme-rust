@@ -133,9 +133,10 @@ pub fn call_local_ls_rpc(
         return Err(format!("ls_http_error: {status_line}"));
     }
     let body_bytes = &raw[split + 4..];
-    let is_chunked = head
-        .lines()
-        .any(|l| l.to_ascii_lowercase().contains("transfer-encoding: chunked"));
+    let is_chunked = head.lines().any(|l| {
+        l.to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+    });
     let json_bytes = if is_chunked {
         decode_chunked_body(body_bytes).ok_or_else(|| "ls_bad_chunked".to_string())?
     } else {
@@ -167,7 +168,10 @@ fn decode_chunked_body(mut data: &[u8]) -> Option<Vec<u8>> {
 /// Dispatches `agyTelemetryCall` RPC requests from `telemetry_bar.js`.
 /// Returns `(response_json, optional_new_legacy_quota_to_broadcast)`.
 pub fn handle_request(req: &Value) -> (Value, Option<Value>) {
-    let action = req.get("action").and_then(Value::as_str).unwrap_or("compute");
+    let action = req
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("compute");
     match action {
         "compute" => handle_compute(req),
         "status" => {
@@ -209,7 +213,10 @@ pub fn handle_request(req: &Value) -> (Value, Option<Value>) {
             st.last_activity = None;
             (json!({ "ok": true }), None)
         }
-        _ => (json!({ "ok": false, "error": "unknown_telemetry_action" }), None),
+        _ => (
+            json!({ "ok": false, "error": "unknown_telemetry_action" }),
+            None,
+        ),
     }
 }
 

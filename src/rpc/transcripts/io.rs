@@ -35,9 +35,8 @@ pub fn is_valid_conversation_id(id: &str) -> bool {
 }
 
 pub(crate) fn is_safe_regular_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| {
-        !m.file_type().is_symlink() && !is_reparse_point(&m) && m.is_file()
-    })
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !m.file_type().is_symlink() && !is_reparse_point(&m) && m.is_file())
 }
 
 pub(crate) fn transcript_logs_dir(app_data_dir: &Path, id: &str) -> PathBuf {
@@ -209,7 +208,7 @@ pub(crate) fn parse_jsonl_steps(bytes: &[u8]) -> Vec<Value> {
 pub(crate) fn estimate_tokens(text: &str) -> usize {
     // Lightweight BPE approximation (~3.6-4 chars/token for mixed code/UTF-8).
     let chars = text.chars().count();
-    (chars + 3) / 4
+    chars.div_ceil(4)
 }
 
 fn system_time_ms(t: SystemTime) -> u64 {
@@ -246,7 +245,11 @@ pub(crate) fn collect_transcript_entries(app_data_dir: &Path) -> Vec<TranscriptE
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.is_file() || meta.len() == 0 {
+        if meta.file_type().is_symlink()
+            || is_reparse_point(&meta)
+            || !meta.is_file()
+            || meta.len() == 0
+        {
             continue;
         }
         let mtime_ms = meta.modified().map(system_time_ms).unwrap_or(0);
@@ -257,7 +260,7 @@ pub(crate) fn collect_transcript_entries(app_data_dir: &Path) -> Vec<TranscriptE
             mtime_ms,
         });
     }
-    entries.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.mtime_ms));
     entries
 }
 

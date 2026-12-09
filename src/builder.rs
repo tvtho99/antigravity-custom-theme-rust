@@ -425,8 +425,8 @@ pub fn payload_needs_rebuild(paths: &crate::paths::AppPaths) -> bool {
     let Some(payload_mtime) = file_mtime(&paths.payload_js) else {
         return true;
     };
-    if file_mtime(&paths.themes_json).map_or(true, |t| t > payload_mtime)
-        || file_mtime(&paths.engine_js).map_or(true, |t| t > payload_mtime)
+    if file_mtime(&paths.themes_json).is_none_or(|t| t > payload_mtime)
+        || file_mtime(&paths.engine_js).is_none_or(|t| t > payload_mtime)
     {
         return true;
     }
@@ -438,9 +438,7 @@ pub fn payload_needs_rebuild(paths: &crate::paths::AppPaths) -> bool {
         .unwrap_or_else(|| Path::new("."));
     for rel in PRELUDE_FILES {
         let prelude_path = engine_dir.join(rel);
-        if prelude_path.is_file()
-            && file_mtime(&prelude_path).map_or(true, |t| t > payload_mtime)
-        {
+        if prelude_path.is_file() && file_mtime(&prelude_path).is_none_or(|t| t > payload_mtime) {
             return true;
         }
     }
@@ -476,7 +474,7 @@ pub fn payload_needs_rebuild(paths: &crate::paths::AppPaths) -> bool {
             };
             if src_files
                 .iter()
-                .any(|src| file_mtime(src).map_or(true, |t| t > dist_mtime))
+                .any(|src| file_mtime(src).is_none_or(|t| t > dist_mtime))
             {
                 return true;
             }
@@ -644,8 +642,10 @@ mod tests {
         fs::create_dir_all(root.join("dist")).unwrap();
         fs::write(root.join("dist").join("theme_payload.js"), "// prebuilt").unwrap();
 
-        let paths = crate::paths::AppPaths::discover(Some(&root));
-        assert!(!payload_needs_rebuild(&paths));
+        crate::paths::with_source_dir_env(None, || {
+            let paths = crate::paths::AppPaths::discover(Some(&root));
+            assert!(!payload_needs_rebuild(&paths));
+        });
 
         let _ = fs::remove_dir_all(&root);
     }

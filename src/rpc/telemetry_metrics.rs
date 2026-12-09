@@ -192,11 +192,20 @@ fn round4(v: f64) -> f64 {
 
 fn default_max_context_for_model(model: &str) -> u64 {
     let low = model.to_ascii_lowercase();
-    if low.contains("gemini") || low.contains("neon") || low.contains("carbon") || low.contains("argon") {
+    if low.contains("gemini")
+        || low.contains("neon")
+        || low.contains("carbon")
+        || low.contains("argon")
+    {
         1_000_000
-    } else if low.contains("claude") || low.contains("sonnet") || low.contains("opus") {
-        200_000
-    } else if low.contains("gpt") || low.contains("codex") || low.contains("o3") || low.contains("o4") {
+    } else if low.contains("claude")
+        || low.contains("sonnet")
+        || low.contains("opus")
+        || low.contains("gpt")
+        || low.contains("codex")
+        || low.contains("o3")
+        || low.contains("o4")
+    {
         200_000
     } else {
         512_000
@@ -296,7 +305,8 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
             {
                 if let Some(used) = as_u64_lenient(cw.get("estimatedTokensUsed")) {
                     last_cw_used = Some(used);
-                    if let Some(mx) = as_u64_lenient(cw.get("maxContextTokens")).filter(|&m| m > 0) {
+                    if let Some(mx) = as_u64_lenient(cw.get("maxContextTokens")).filter(|&m| m > 0)
+                    {
                         last_cw_max = Some(mx);
                     }
                 }
@@ -327,7 +337,9 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
         let uncached = as_u64_lenient(usage.get("inputTokens")).unwrap_or(0);
         let cache_read = as_u64_lenient(usage.get("cacheReadTokens")).unwrap_or(0);
         let cache_write = as_u64_lenient(usage.get("cacheWriteTokens")).unwrap_or(0);
-        let req_in = uncached.saturating_add(cache_read).saturating_add(cache_write);
+        let req_in = uncached
+            .saturating_add(cache_read)
+            .saturating_add(cache_write);
         total_uncached = total_uncached.saturating_add(uncached);
         total_cache_read = total_cache_read.saturating_add(cache_read);
         total_cache_write = total_cache_write.saturating_add(cache_write);
@@ -463,9 +475,7 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
             if !s.is_compaction && dur >= 0.5 && tok >= 25 {
                 peak_tps = Some(peak_tps.map_or(tps, |cur| cur.max(tps)));
             }
-            if !s.is_compaction {
-                latest_ok_tps = Some(tps);
-            } else if latest_ok_tps.is_none() {
+            if !s.is_compaction || latest_ok_tps.is_none() {
                 latest_ok_tps = Some(tps);
             }
         }
@@ -474,7 +484,10 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
             if tok >= 25 {
                 push_ring(&mut win_any_rep, (tok, dur), 5);
             }
-            if active_base.is_empty() || s.model.is_empty() || canonical_model_base(&s.model) == active_base {
+            if active_base.is_empty()
+                || s.model.is_empty()
+                || canonical_model_base(&s.model) == active_base
+            {
                 push_ring(&mut win_model_all, (tok, dur), 5);
                 if tok >= 25 {
                     push_ring(&mut win_model_rep, (tok, dur), 5);
@@ -492,11 +505,12 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
     } else {
         &win_any_all
     };
-    let (win_tok, win_dur) = chosen_win
-        .iter()
-        .fold((0u64, 0.0f64), |(t, d), &(st, sd)| (t.saturating_add(st), d + sd));
+    let (win_tok, win_dur) = chosen_win.iter().fold((0u64, 0.0f64), |(t, d), &(st, sd)| {
+        (t.saturating_add(st), d + sd)
+    });
     let window_tps = (win_dur > 0.0).then(|| (win_tok as f64) / win_dur);
-    let session_tps = (streaming_seconds > 0.0).then(|| (sampled_tokens as f64) / streaming_seconds);
+    let session_tps =
+        (streaming_seconds > 0.0).then(|| (sampled_tokens as f64) / streaming_seconds);
     let headline_tps = window_tps.or(session_tps);
 
     let session_ttft = (ttft_count > 0).then(|| ttft_sum / (ttft_count as f64));
@@ -547,7 +561,8 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
 
     let rounds = steps.iter().filter(|s| is_user_input_step(s)).count() as u64;
 
-    let session_cache_hit = (total_input > 0).then(|| (total_cache_read as f64) / (total_input as f64));
+    let session_cache_hit =
+        (total_input > 0).then(|| (total_cache_read as f64) / (total_input as f64));
     let total_tokens = total_input.saturating_add(total_output);
     let turn_tokens = turn_input.saturating_add(turn_output);
 
@@ -634,7 +649,12 @@ fn parse_iso_ms(raw: Option<&Value>) -> Option<u64> {
     Some(secs * 1000)
 }
 
-fn classify_pace(remaining_frac: f64, reset_at_ms: Option<u64>, window_ms: f64, now_ms: u64) -> &'static str {
+fn classify_pace(
+    remaining_frac: f64,
+    reset_at_ms: Option<u64>,
+    window_ms: f64,
+    now_ms: u64,
+) -> &'static str {
     let used = (1.0 - remaining_frac).clamp(0.0, 1.0);
     if remaining_frac <= 0.001 {
         return "exhaust";
@@ -766,17 +786,22 @@ pub fn normalize_quota_sources(
             for cfg in configs {
                 let label = cfg.get("label").and_then(Value::as_str).unwrap_or("");
                 let low = label.to_ascii_lowercase();
-                let pool = if low.contains("claude") || low.contains("sonnet") || low.contains("opus") {
-                    "Claude Models"
-                } else if low.contains("gpt") || low.contains("codex") {
-                    "OpenAI Models"
-                } else {
-                    "Gemini Models"
-                };
+                let pool =
+                    if low.contains("claude") || low.contains("sonnet") || low.contains("opus") {
+                        "Claude Models"
+                    } else if low.contains("gpt") || low.contains("codex") {
+                        "OpenAI Models"
+                    } else {
+                        "Gemini Models"
+                    };
                 let Some(qi) = cfg.get("quotaInfo").and_then(Value::as_object) else {
                     continue;
                 };
-                let Some(frac) = qi.get("remainingFraction").and_then(Value::as_f64).filter(|f| f.is_finite()) else {
+                let Some(frac) = qi
+                    .get("remainingFraction")
+                    .and_then(Value::as_f64)
+                    .filter(|f| f.is_finite())
+                else {
                     continue;
                 };
                 let clamped = frac.clamp(0.0, 1.0);
@@ -1016,9 +1041,18 @@ mod tests {
         assert_eq!(m2_live["turnTokens"].as_u64(), Some(31_400));
         assert_eq!(m2_live["currentTurn"]["inputTokens"].as_u64(), Some(30_300));
         assert_eq!(m2_live["currentTurn"]["outputTokens"].as_u64(), Some(1_100));
-        assert_eq!(m2_live["currentTurn"]["cachedTokens"].as_u64(), Some(27_500));
-        assert_eq!(m2_live["currentTurn"]["uncachedTokens"].as_u64(), Some(2_700));
-        assert_eq!(m2_live["currentTurn"]["cacheWriteTokens"].as_u64(), Some(100));
+        assert_eq!(
+            m2_live["currentTurn"]["cachedTokens"].as_u64(),
+            Some(27_500)
+        );
+        assert_eq!(
+            m2_live["currentTurn"]["uncachedTokens"].as_u64(),
+            Some(2_700)
+        );
+        assert_eq!(
+            m2_live["currentTurn"]["cacheWriteTokens"].as_u64(),
+            Some(100)
+        );
         assert_eq!(m2_live["currentTurn"]["requests"].as_u64(), Some(2));
 
         // Out-of-order pre-turn GM with empty trailing GM does not stick in_current_turn=true

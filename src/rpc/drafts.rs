@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_DRAFT_BYTES: usize = 64 * 1024;
@@ -71,7 +71,7 @@ fn load_store(path: &PathBuf) -> DraftStore {
         })
 }
 
-fn save_store(path: &PathBuf, store: &mut DraftStore) -> Result<(), String> {
+fn save_store(path: &Path, store: &mut DraftStore) -> Result<(), String> {
     store.version = 1;
     // Evict oldest drafts beyond LRU cap
     while store.drafts.len() > MAX_DRAFTS {
@@ -95,7 +95,10 @@ pub fn handle_request(req: &Value, paths: &AppPaths) -> Value {
     let path = drafts_path(paths);
     match action {
         "get" => {
-            let Some(scope) = req.get("scope").and_then(Value::as_str).and_then(sanitize_scope_key)
+            let Some(scope) = req
+                .get("scope")
+                .and_then(Value::as_str)
+                .and_then(sanitize_scope_key)
             else {
                 return json!({ "ok": false, "error": "invalid_scope" });
             };
@@ -107,7 +110,10 @@ pub fn handle_request(req: &Value, paths: &AppPaths) -> Value {
             }
         }
         "set" => {
-            let Some(scope) = req.get("scope").and_then(Value::as_str).and_then(sanitize_scope_key)
+            let Some(scope) = req
+                .get("scope")
+                .and_then(Value::as_str)
+                .and_then(sanitize_scope_key)
             else {
                 return json!({ "ok": false, "error": "invalid_scope" });
             };
@@ -135,7 +141,10 @@ pub fn handle_request(req: &Value, paths: &AppPaths) -> Value {
             }
         }
         "delete" => {
-            let Some(scope) = req.get("scope").and_then(Value::as_str).and_then(sanitize_scope_key)
+            let Some(scope) = req
+                .get("scope")
+                .and_then(Value::as_str)
+                .and_then(sanitize_scope_key)
             else {
                 return json!({ "ok": false, "error": "invalid_scope" });
             };

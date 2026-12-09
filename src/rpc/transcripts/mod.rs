@@ -112,7 +112,9 @@ mod tests {
 
     #[test]
     fn validates_conversation_ids_and_rejects_traversal() {
-        assert!(is_valid_conversation_id("cf535a1d-fe80-46ae-9790-f85ef200cfcd"));
+        assert!(is_valid_conversation_id(
+            "cf535a1d-fe80-46ae-9790-f85ef200cfcd"
+        ));
         assert!(!is_valid_conversation_id(""));
         assert!(!is_valid_conversation_id("../etc/passwd"));
         assert!(!is_valid_conversation_id("-leading-dash"));

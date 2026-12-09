@@ -323,7 +323,11 @@ pub fn export_conversation_markdown(
 
     let markdown = format!("{}\n", blocks.join("\n\n"));
     let short_id: String = resolved_id.chars().take(8).collect();
-    let filename = format!("{}-{}.md", sanitize_filename_segment(&clean_title), short_id);
+    let filename = format!(
+        "{}-{}.md",
+        sanitize_filename_segment(&clean_title),
+        short_id
+    );
 
     json!({
         "ok": true,
