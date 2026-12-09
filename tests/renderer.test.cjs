@@ -32,7 +32,7 @@ function renderer(initial = {}, local = {}, themes = { 'Theme A': {}, 'Theme & B
     .replace('/*__THEMES_PLACEHOLDER__*/{}', JSON.stringify(themes))
     .replace(
       '  window.__ANTIGRAVITY_APPLY_CUSTOM_THEME__ = applyTheme;',
-      '  return { THEMES, applyTheme, getState, persistThemeConfig, readQuotaCache, removeCustomTheme, importThemeConfig, remoteImageUrl, renderThemePanels, formatAge, syncQuotaFromSettingsUI, refreshQuotaWidgets, injectMainSidebarButton, applyExternalQuotaCache: typeof applyExternalQuotaCache === "function" ? applyExternalQuotaCache : undefined, maybeScheduleStartupQuotaSync: typeof maybeScheduleStartupQuotaSync === "function" ? maybeScheduleStartupQuotaSync : undefined };'
+      '  return { THEMES, applyTheme, getState, persistThemeConfig, readQuotaCache, removeCustomTheme, importThemeConfig, remoteImageUrl, renderThemePanels, formatAge, syncQuotaFromSettingsUI, refreshQuotaWidgets, injectMainSidebarButton, injectNativeConvWidthControl, applyExternalQuotaCache: typeof applyExternalQuotaCache === "function" ? applyExternalQuotaCache : undefined, maybeScheduleStartupQuotaSync: typeof maybeScheduleStartupQuotaSync === "function" ? maybeScheduleStartupQuotaSync : undefined };'
     );
   let controls = new Map();
   let optionLabels = new Map();
@@ -3441,4 +3441,224 @@ test('sidebar quota card mounts above horizontal settings row in vertical footer
   assert.equal(footerInsertCalls[0].ref, settingsRow, 'should insert directly before horizontal settings row');
   assert.equal(footerCol.children[0], mountedCard);
   assert.equal(footerCol.children[1], settingsRow);
+});
+
+test('custom conversation width validates 30-100%, scopes CSS off side panels, and resets cleanly in Studio', () => {
+  const ui = renderer();
+  const byId = new Map();
+  const origGetById = ui.document.getElementById;
+  ui.document.getElementById = (id) => byId.get(id) ?? origGetById(id);
+  ui.document.createElement = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      textContent: '',
+      style: {},
+      setAttribute() {},
+      remove() { if (el.id) byId.delete(el.id); },
+    };
+    return el;
+  };
+  ui.document.head.appendChild = (el) => { if (el.id) byId.set(el.id, el); };
+
+  ui.renderThemePanels(ui.panel);
+  assert.equal(ui.getState().convWidthEnabled, false);
+  assert.equal(ui.getState().convWidth, 75);
+  ui.applyTheme({});
+  assert.equal(byId.get('antigravity-custom-theme-extras'), undefined);
+
+  for (const pct of [30, 68, 100]) {
+    ui.applyTheme({ convWidthEnabled: true, convWidth: pct });
+    const css = byId.get('antigravity-custom-theme-extras')?.textContent || '';
+    assert.ok(css.includes(`[style*="--max-conversation-width"] { max-width: ${pct}% !important; }`));
+    assert.ok(css.includes('[data-side-panel-body="true"] [style*="--max-conversation-width"]'));
+    assert.ok(css.includes('[data-side-panel-composer] [style*="--max-conversation-width"]'));
+    assert.ok(css.includes('max(30vw, var(--max-conversation-width, 48rem)) !important'));
+    assert.ok(!css.includes(':has('));
+    assert.ok(!css.includes('backdrop-filter'));
+  }
+
+  for (const bad of [{ convWidth: 0 }, { convWidth: 29 }, { convWidth: 101 }, { convWidth: 60.5 }, { convWidth: '60' }, { convWidthEnabled: 'true' }]) {
+    assert.throws(() => ui.applyTheme(bad));
+  }
+
+  // Disabling preserves saved percentage and clears override CSS
+  ui.applyTheme({ convWidthEnabled: true, convWidth: 64 });
+  ui.applyTheme({ convWidthEnabled: false });
+  assert.equal(ui.getState().convWidthEnabled, false);
+  assert.equal(ui.getState().convWidth, 64);
+  assert.equal(byId.get('antigravity-custom-theme-extras'), undefined);
+
+  // Dragging Studio range auto-enables custom width and clamps to [30, 100]
+  const slider = ui.panel.querySelector('#agy-conv-width');
+  const chk = ui.panel.querySelector('#agy-conv-width-en');
+  slider.value = '84';
+  slider.fire('input');
+  assert.equal(ui.getState().convWidthEnabled, true);
+  assert.equal(ui.getState().convWidth, 84);
+  assert.equal(chk.checked, true);
+
+  ui.panel.querySelector('#agy-reset-btn').fire('click');
+  assert.equal(ui.getState().convWidthEnabled, false);
+  assert.equal(ui.getState().convWidth, 75);
+  assert.equal(ui.window.__AGY_STUDIO_META__.getMeta('en')['agy-conv-width'].title, 'Chat Width (%)');
+  assert.equal(ui.window.__AGY_STUDIO_META__.getMeta('vi')['agy-conv-width-en'].title, 'Chiều rộng chat tùy chỉnh');
+});
+
+test('native Conversation width settings row coexists side-by-side and yields when a native preset is picked', () => {
+  const ui = renderer();
+  const makeNode = (tag, opts = {}) => {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      className: opts.className || '',
+      textContent: opts.textContent || '',
+      value: opts.value || '',
+      style: {},
+      dataset: {},
+      children: [],
+      parentElement: null,
+      get nextSibling() {
+        if (!node.parentElement) return null;
+        const idx = node.parentElement.children.indexOf(node);
+        return idx >= 0 ? (node.parentElement.children[idx + 1] || null) : null;
+      },
+      appendChild(child) {
+        child.parentElement = node;
+        node.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentElement = node;
+        const idx = ref ? node.children.indexOf(ref) : -1;
+        if (idx >= 0) node.children.splice(idx, 0, child);
+        else node.children.push(child);
+        return child;
+      },
+      remove() {
+        if (!node.parentElement) return;
+        const idx = node.parentElement.children.indexOf(node);
+        if (idx >= 0) node.parentElement.children.splice(idx, 1);
+        node.parentElement = null;
+      },
+      getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+      setAttribute(name, val) { attrs.set(name, String(val)); },
+      removeAttribute(name) { attrs.delete(name); },
+      contains(target) {
+        if (target === node) return true;
+        return node.children.some((c) => c.contains(target));
+      },
+      closest(sel) {
+        let cur = node;
+        while (cur) {
+          if (sel.includes('button') && cur.tagName === 'BUTTON') return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(sel) {
+        if (sel.startsWith('#')) {
+          const targetId = sel.slice(1);
+          const stack = [...node.children];
+          while (stack.length) {
+            const cur = stack.shift();
+            if (cur.id === targetId) return cur;
+            stack.push(...cur.children);
+          }
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (cur) => {
+          for (const ch of cur.children) {
+            const matchesGroup = sel.includes('toggle-group') && ch.getAttribute('data-slot') === 'toggle-group';
+            const matchesBtn = sel.includes('button') && ch.tagName === 'BUTTON';
+            const matchesBound = sel.includes('data-agy-conv-width-bound')
+              && (ch.dataset.agyConvWidthBound !== undefined || ch.getAttribute('data-agy-conv-width-paused') === '1');
+            if (matchesGroup || matchesBtn || matchesBound) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      addEventListener(type, fn) {
+        const list = listeners.get(type) || [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      dispatch(type, ev = {}) {
+        for (const fn of listeners.get(type) || []) fn(ev);
+      },
+    };
+    return node;
+  };
+
+  const modal = makeNode('div', { className: 'settings-modal-container' });
+  const card = makeNode('div', { className: 'agy-card divide-y divide-border' });
+  const artifactRow = makeNode('div', { className: 'py-2 px-3' });
+  const artifactGroup = makeNode('div', { attrs: { 'data-slot': 'toggle-group', 'aria-label': 'Markdown artifact width' } });
+  for (const label of ['Default', 'Wide', 'Fill']) artifactGroup.appendChild(makeNode('button', { textContent: label }));
+  artifactRow.appendChild(artifactGroup);
+
+  const convRow = makeNode('div', { className: 'py-2 px-3', textContent: 'Conversation width' });
+  const convGroup = makeNode('div', { attrs: { 'data-slot': 'toggle-group', 'aria-label': 'Conversation width', title: 'Original tip' } });
+  const buttons = {};
+  for (const label of ['Narrow', 'Default', 'Wide', 'Fill']) {
+    buttons[label] = makeNode('button', { textContent: label });
+    convGroup.appendChild(buttons[label]);
+  }
+  convRow.appendChild(convGroup);
+  const quotaRow = makeNode('div', { className: 'py-2 px-3', textContent: 'Context and quota indicator' });
+  card.appendChild(convRow);
+  card.appendChild(artifactRow);
+  card.appendChild(quotaRow);
+  modal.appendChild(card);
+
+  ui.document.createElement = (tag) => makeNode(tag);
+  ui.document.querySelector = (sel) => (sel === '.settings-modal-container' ? modal : null);
+  ui.document.querySelectorAll = (sel) => modal.querySelectorAll(sel);
+  ui.document.getElementById = (id) => (id === 'antigravity-custom-theme-active' ? ui.style : modal.querySelector(`#${id}`));
+
+  ui.injectNativeConvWidthControl();
+  const injected = modal.querySelector('#agy-native-conv-width-row');
+  assert.ok(injected, 'should insert custom width sibling row');
+  assert.equal(card.children[0], convRow);
+  assert.equal(card.children[1], injected, 'should appear immediately beneath native Conversation width row');
+  assert.equal(convGroup.getAttribute('data-agy-conv-width-paused'), null);
+  assert.equal(artifactGroup.dataset.agyConvWidthBound, undefined);
+
+  // Dragging native slider enables custom width and dims native toggle-group
+  const rangeEl = injected.querySelector('#agy-native-conv-width-range');
+  const toggleEl = injected.querySelector('#agy-native-conv-width-toggle');
+  const valEl = injected.querySelector('#agy-native-conv-width-val');
+  rangeEl.value = '88';
+  rangeEl.dispatch('input', { target: rangeEl });
+  assert.equal(ui.getState().convWidthEnabled, true);
+  assert.equal(ui.getState().convWidth, 88);
+  assert.equal(toggleEl.getAttribute('aria-checked'), 'true');
+  assert.equal(valEl.textContent, '88%');
+  assert.equal(convGroup.getAttribute('data-agy-conv-width-paused'), '1');
+
+  // Clicking a native preset (even Wide again) disables override while keeping 88%
+  convGroup.dispatch('click', { target: buttons.Wide });
+  assert.equal(ui.getState().convWidthEnabled, false);
+  assert.equal(ui.getState().convWidth, 88);
+  assert.equal(toggleEl.getAttribute('aria-checked'), 'false');
+  assert.equal(convGroup.getAttribute('data-agy-conv-width-paused'), null);
+  assert.equal(convGroup.getAttribute('title'), 'Original tip');
+
+  // Re-enabling switch restores 88%
+  toggleEl.dispatch('click', { target: toggleEl });
+  assert.equal(ui.getState().convWidthEnabled, true);
+  assert.equal(ui.getState().convWidth, 88);
+
+  // removeCustomTheme cleans up row and group markers
+  ui.removeCustomTheme();
+  assert.equal(modal.querySelector('#agy-native-conv-width-row'), null);
+  assert.equal(convGroup.getAttribute('data-agy-conv-width-paused'), null);
+  assert.equal(convGroup.dataset.agyConvWidthBound, undefined);
 });

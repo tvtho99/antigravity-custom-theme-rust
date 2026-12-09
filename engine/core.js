@@ -59,6 +59,10 @@
   const STORAGE_VIDEO_WP = 'agy_video_wp_v1';
   const STORAGE_VIDEO_WP_PATH = 'agy_video_wp_path_v1';
   const STORAGE_CONV_OVERLAY = 'agy_conv_overlay_v1';
+  const STORAGE_CONV_WIDTH_ENABLED = 'agy_conv_width_enabled_v1';
+  const STORAGE_CONV_WIDTH = 'agy_conv_width_v1';
+  const NATIVE_CONV_WIDTH_ROW_ID = 'agy-native-conv-width-row';
+  const NATIVE_CONV_WIDTH_PRESETS = ['narrow', 'default', 'wide', 'fill'];
   const STORAGE_CONTEXT_VIAL = 'agy_context_vial_v1';
   const STORAGE_CUSTOM_CSS_ENABLED = 'agy_custom_css_enabled_v1';
   const STORAGE_FONT_WEIGHT = 'agy_font_weight_v1';
@@ -252,6 +256,8 @@
     videoWallpaper: [STORAGE_VIDEO_WP, false],
     videoWallpaperPath: [STORAGE_VIDEO_WP_PATH, ''],
     convOverlay: [STORAGE_CONV_OVERLAY, 0, 0, 100],
+    convWidthEnabled: [STORAGE_CONV_WIDTH_ENABLED, false],
+    convWidth: [STORAGE_CONV_WIDTH, 75, 30, 100],
     contextVial: [STORAGE_CONTEXT_VIAL, false],
     customCssEnabled: [STORAGE_CUSTOM_CSS_ENABLED, false],
     fontWeight: [STORAGE_FONT_WEIGHT, 0],
@@ -834,6 +840,7 @@
     if (restorePreset) restorePreset.hidden = !selectedRemotePresets(st).length;
     const restoreSaved = document.getElementById('agy-restore-saved-images');
     if (restoreSaved) restoreSaved.hidden = !Object.keys(legacyImages).length;
+    if (typeof syncConvWidthControls === 'function') syncConvWidthControls(st);
 
     const mainTheme = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
     const bubbleTheme = THEMES[st.bubbleName] || mainTheme;
@@ -2143,6 +2150,14 @@
       rules.push(`[data-testid="conversation-view"] { background-color: rgba(${rgb}, ${alpha}) !important; }`);
     }
 
+    if (st.convWidthEnabled) {
+      const pct = st.convWidth;
+      rules.push(`[style*="--max-conversation-width"] { max-width: ${pct}% !important; }`);
+      rules.push(`[data-side-panel-body="true"] [style*="--max-conversation-width"], [data-side-panel-composer] [style*="--max-conversation-width"] { max-width: max(30vw, var(--max-conversation-width, 48rem)) !important; }`);
+      rules.push(`[data-agy-conv-width-paused="1"] { opacity: 0.52 !important; transition: opacity 150ms ease; }`);
+      rules.push(`[data-agy-conv-width-paused="1"]:hover { opacity: 0.9 !important; }`);
+    }
+
     if (st.fontWeight > 0) {
       const w = st.fontWeight;
       const light = Math.max(100, w - 100);
@@ -2480,6 +2495,7 @@
     if (navBtn) navBtn.remove();
     const settingsBtn = document.getElementById('agy-custom-theme-settings-btn');
     if (settingsBtn) settingsBtn.remove();
+    if (typeof cleanupNativeConvWidthControl === 'function') cleanupNativeConvWidthControl();
     clearStudioTooltipTimers();
     const modal = document.getElementById('agy-custom-theme-modal-backdrop');
     if (modal) modal.remove();
@@ -2987,6 +3003,13 @@
               <input id="agy-conv-overlay" type="range" min="0" max="100" value="${st.convOverlay}" style="width: 78px; accent-color: ${mainTheme.primary}; height: 5px; cursor: pointer;" />
               <span id="agy-conv-overlay-val" style="min-width: 30px;">${st.convOverlay}%</span>
             </label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;">
+              <input id="agy-conv-width-en" type="checkbox" ${st.convWidthEnabled ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>${t('Chat Width', 'Rộng chat')}
+            </label>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
+              <input id="agy-conv-width" type="range" min="30" max="100" step="1" value="${st.convWidth}" aria-label="${t('Custom conversation width (%)', 'Chiều rộng hội thoại (%)')}" style="width: 82px; accent-color: ${mainTheme.primary}; height: 5px; cursor: pointer; opacity: ${st.convWidthEnabled ? '1' : '0.5'};" />
+              <span id="agy-conv-width-val" style="min-width: 34px; font-variant-numeric: tabular-nums; opacity: ${st.convWidthEnabled ? '1' : '0.55'};">${st.convWidth}%</span>
+            </label>
           </div>
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <input id="agy-vwp-path" type="text" value="${escapeHtml(st.videoWallpaperPath || '')}" placeholder="${t('Local .mp4 / .webm path for Live Video Wallpaper...', 'Đường dẫn tệp .mp4 / .webm cục bộ cho Live Video Wallpaper...')}" style="flex: 1; min-width: 240px; background: rgba(0,0,0,0.35); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 7px; padding: 5px 9px; font-size: 12px;" />
@@ -3396,6 +3419,19 @@
         const v = parseInt(e.target.value, 10) || 0;
         if (convOverlayVal) convOverlayVal.textContent = v + '%';
         applyTheme({ convOverlay: v }, { debounceSave: true });
+      });
+    }
+    bindCheck('#agy-conv-width-en', 'convWidthEnabled');
+    const convWidthSlider = container.querySelector('#agy-conv-width');
+    const convWidthVal = container.querySelector('#agy-conv-width-val');
+    const convWidthChk = container.querySelector('#agy-conv-width-en');
+    if (convWidthSlider) {
+      convWidthSlider.addEventListener('input', (e) => {
+        const raw = parseInt(e.target.value, 10);
+        const v = Number.isFinite(raw) ? Math.min(100, Math.max(30, raw)) : CONFIG_FIELDS.convWidth[1];
+        if (convWidthVal) convWidthVal.textContent = v + '%';
+        if (convWidthChk) convWidthChk.checked = true;
+        applyTheme({ convWidthEnabled: true, convWidth: v }, { debounceSave: true });
       });
     }
     const vwpApplyBtn = container.querySelector('#agy-vwp-apply');
@@ -3823,6 +3859,13 @@
       setVal('#agy-corner-style', defaults.cornerStyle);
       setVal('#agy-conv-overlay', defaults.convOverlay);
       if (convOverlayVal) convOverlayVal.textContent = defaults.convOverlay + '%';
+      setChk('#agy-conv-width-en', defaults.convWidthEnabled);
+      setVal('#agy-conv-width', defaults.convWidth);
+      if (convWidthVal) {
+        convWidthVal.textContent = defaults.convWidth + '%';
+        convWidthVal.style.opacity = '0.55';
+      }
+      if (convWidthSlider) convWidthSlider.style.opacity = '0.5';
       setVal('#agy-vwp-path', defaults.videoWallpaperPath);
       setChk('#agy-pt-beam', defaults.composerWorkingBeam);
       setVal('#agy-pt-beam-pal', defaults.composerWorkingBeamPalette);
@@ -4085,6 +4128,248 @@
 
     btn.addEventListener('click', () => {
       window.__ANTIGRAVITY_OPEN_THEME_MODAL__();
+    });
+  }
+
+  function findNativeConvWidthGroup(modal) {
+    if (!modal || typeof modal.querySelectorAll !== 'function') return null;
+    const groups = Array.from(modal.querySelectorAll('[data-slot="toggle-group"], [role="group"], [role="radiogroup"]'));
+    return groups.find((group) => {
+      const label = (typeof group.getAttribute === 'function' ? group.getAttribute('aria-label') : '') || '';
+      if (label.trim().toLowerCase() === 'conversation width') return true;
+      if (typeof group.querySelectorAll !== 'function') return false;
+      const items = Array.from(group.querySelectorAll('button, [role="radio"]'))
+        .map((el) => (el.textContent || '').trim().toLowerCase());
+      return items.length === NATIVE_CONV_WIDTH_PRESETS.length
+        && NATIVE_CONV_WIDTH_PRESETS.every((name) => items.includes(name));
+    }) || null;
+  }
+
+  function findNativeConvWidthRow(modal, group) {
+    let fallback = null;
+    let cur = group ? group.parentElement : null;
+    while (cur && cur !== modal) {
+      const parent = cur.parentElement;
+      const parentCls = parent && typeof parent.className === 'string' ? parent.className : '';
+      if (parent && parent !== modal && /\bagy-card\b|\bdivide-y\b/.test(parentCls)) {
+        return cur;
+      }
+      if (!fallback && parent && typeof cur.textContent === 'string' && /conversation width/i.test(cur.textContent)) {
+        const nested = typeof cur.querySelectorAll === 'function'
+          ? cur.querySelectorAll('[data-slot="toggle-group"], [role="group"], [role="radiogroup"]').length
+          : 1;
+        if (nested <= 1) fallback = cur;
+      }
+      cur = parent;
+    }
+    return fallback;
+  }
+
+  function syncNativeConvWidthGroupState(group, enabled, lang) {
+    if (!group || typeof group.setAttribute !== 'function') return;
+    const pausedTitle = tr(
+      'Native preset paused while Custom width (%) is active — click any preset to switch back.',
+      'Mức mặc định đang tạm nhường cho Chiều rộng tùy chỉnh (%) — bấm bất kỳ mức nào để quay lại.',
+      lang
+    );
+    if (enabled) {
+      if (group.dataset && group.dataset.agyOrigTitle === undefined) {
+        group.dataset.agyOrigTitle = typeof group.getAttribute === 'function' ? (group.getAttribute('title') || '') : '';
+      }
+      if (group.getAttribute('data-agy-conv-width-paused') !== '1') {
+        group.setAttribute('data-agy-conv-width-paused', '1');
+      }
+      if (group.getAttribute('title') !== pausedTitle) {
+        group.setAttribute('title', pausedTitle);
+      }
+    } else {
+      if (typeof group.removeAttribute === 'function' && group.getAttribute('data-agy-conv-width-paused') === '1') {
+        group.removeAttribute('data-agy-conv-width-paused');
+      }
+      if (group.dataset && group.dataset.agyOrigTitle !== undefined) {
+        const orig = group.dataset.agyOrigTitle;
+        delete group.dataset.agyOrigTitle;
+        if (orig) group.setAttribute('title', orig);
+        else if (typeof group.removeAttribute === 'function') group.removeAttribute('title');
+      }
+    }
+  }
+
+  function bindNativeConvWidthGroup(group) {
+    if (!group || (group.dataset && group.dataset.agyConvWidthBound === '1')) return;
+    if (group.dataset) group.dataset.agyConvWidthBound = '1';
+    const listenerOpts = window.__AGY_SCROLL_AC__ ? { signal: window.__AGY_SCROLL_AC__.signal } : undefined;
+    const releaseToNative = (ev) => {
+      const target = ev && ev.target;
+      const item = target && typeof target.closest === 'function' ? target.closest('button, [role="radio"]') : null;
+      if (!item || (typeof group.contains === 'function' && !group.contains(item))) return;
+      if (getState().convWidthEnabled) {
+        applyTheme({ convWidthEnabled: false });
+      }
+    };
+    group.addEventListener('click', releaseToNative, listenerOpts);
+    group.addEventListener('keydown', (ev) => {
+      if (!ev || !['Enter', ' ', 'ArrowLeft', 'ArrowRight'].includes(ev.key)) return;
+      releaseToNative(ev);
+    }, listenerOpts);
+  }
+
+  function syncConvWidthControls(state) {
+    const st = state || getState();
+    const enabled = Boolean(st.convWidthEnabled);
+    const pct = st.convWidth;
+    const lang = getUiLang(st);
+
+    const studioChk = document.getElementById('agy-conv-width-en');
+    if (studioChk) studioChk.checked = enabled;
+    const studioRange = document.getElementById('agy-conv-width');
+    if (studioRange) {
+      studioRange.value = String(pct);
+      if (studioRange.style) studioRange.style.opacity = enabled ? '1' : '0.5';
+    }
+    const studioVal = document.getElementById('agy-conv-width-val');
+    if (studioVal) {
+      studioVal.textContent = pct + '%';
+      if (studioVal.style) studioVal.style.opacity = enabled ? '1' : '0.55';
+    }
+
+    const modal = document.querySelector('.settings-modal-container');
+    const group = modal ? findNativeConvWidthGroup(modal) : null;
+    if (group) syncNativeConvWidthGroupState(group, enabled, lang);
+
+    const row = document.getElementById(NATIVE_CONV_WIDTH_ROW_ID);
+    if (!row || typeof row.querySelector !== 'function') return;
+    const titleEl = row.querySelector('#agy-native-conv-width-title');
+    if (titleEl) {
+      const nextTitle = tr('Custom width', 'Chiều rộng tùy chỉnh', lang);
+      if (titleEl.textContent !== nextTitle) titleEl.textContent = nextTitle;
+    }
+    const descEl = row.querySelector('#agy-native-conv-width-desc');
+    if (descEl) {
+      const nextDesc = tr(
+        'Use 30%–100% of the visible panel width. Picking a preset above switches back.',
+        'Dùng 30%–100% vùng hiển thị hiện tại. Chọn mức mặc định ở trên để quay lại.',
+        lang
+      );
+      if (descEl.textContent !== nextDesc) descEl.textContent = nextDesc;
+    }
+    const rangeEl = row.querySelector('#agy-native-conv-width-range');
+    if (rangeEl) {
+      const nextVal = String(pct);
+      if (rangeEl.value !== nextVal) rangeEl.value = nextVal;
+      if (rangeEl.style) rangeEl.style.opacity = enabled ? '1' : '0.5';
+      if (typeof rangeEl.setAttribute === 'function') {
+        rangeEl.setAttribute('aria-label', tr('Custom conversation width percentage', 'Tỷ lệ phần trăm chiều rộng hội thoại', lang));
+        rangeEl.setAttribute('aria-valuetext', enabled ? `${pct}%` : tr(`${pct}% (off)`, `${pct}% (đang tắt)`, lang));
+      }
+    }
+    const valEl = row.querySelector('#agy-native-conv-width-val');
+    if (valEl) {
+      const nextText = pct + '%';
+      if (valEl.textContent !== nextText) valEl.textContent = nextText;
+      if (valEl.style) {
+        valEl.style.opacity = enabled ? '1' : '0.55';
+        valEl.style.color = enabled ? 'var(--foreground, #f4f4f5)' : 'var(--muted-foreground, #a1a1aa)';
+      }
+    }
+    const toggleEl = row.querySelector('#agy-native-conv-width-toggle');
+    if (toggleEl) {
+      if (typeof toggleEl.setAttribute === 'function') {
+        toggleEl.setAttribute('aria-checked', enabled ? 'true' : 'false');
+      }
+      if (toggleEl.style) {
+        toggleEl.style.background = enabled ? 'var(--primary, #f92672)' : 'var(--secondary, rgba(255, 255, 255, 0.16))';
+        toggleEl.style.borderColor = enabled ? 'transparent' : 'var(--border, rgba(255, 255, 255, 0.14))';
+      }
+    }
+    const thumbEl = row.querySelector('#agy-native-conv-width-thumb');
+    if (thumbEl && thumbEl.style) {
+      thumbEl.style.transform = enabled ? 'translateX(18px)' : 'translateX(0)';
+    }
+  }
+
+  function injectNativeConvWidthControl() {
+    const modal = document.querySelector('.settings-modal-container');
+    if (!modal) return;
+    const group = findNativeConvWidthGroup(modal);
+    if (!group) return;
+    bindNativeConvWidthGroup(group);
+
+    const st = getState();
+    const existing = document.getElementById(NATIVE_CONV_WIDTH_ROW_ID);
+    if (existing) {
+      syncConvWidthControls(st);
+      return;
+    }
+
+    const hostRow = findNativeConvWidthRow(modal, group);
+    if (!hostRow || !hostRow.parentElement) return;
+
+    const row = document.createElement('div');
+    row.id = NATIVE_CONV_WIDTH_ROW_ID;
+    row.className = 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center flex-wrap';
+    row.setAttribute('data-agy-owned', '1');
+
+    const copyCol = document.createElement('div');
+    copyCol.className = 'min-w-0 flex-1 flex flex-col gap-0.5';
+    const titleEl = document.createElement('div');
+    titleEl.id = 'agy-native-conv-width-title';
+    titleEl.className = 'text-sm font-medium text-foreground';
+    const descEl = document.createElement('div');
+    descEl.id = 'agy-native-conv-width-desc';
+    descEl.className = 'text-xs text-muted-foreground';
+    copyCol.appendChild(titleEl);
+    copyCol.appendChild(descEl);
+
+    const controlsCol = document.createElement('div');
+    controlsCol.style.cssText = 'display: flex; align-items: center; gap: 10px; flex-shrink: 0;';
+
+    const rangeEl = document.createElement('input');
+    rangeEl.id = 'agy-native-conv-width-range';
+    rangeEl.type = 'range';
+    rangeEl.min = '30';
+    rangeEl.max = '100';
+    rangeEl.step = '1';
+    rangeEl.style.cssText = 'width: 120px; height: 5px; cursor: pointer; accent-color: var(--primary, #f92672); transition: opacity 150ms ease;';
+    rangeEl.addEventListener('input', (ev) => {
+      const raw = parseInt(ev.target.value, 10);
+      const v = Number.isFinite(raw) ? Math.min(100, Math.max(30, raw)) : CONFIG_FIELDS.convWidth[1];
+      applyTheme({ convWidthEnabled: true, convWidth: v }, { debounceSave: true });
+    });
+
+    const valEl = document.createElement('span');
+    valEl.id = 'agy-native-conv-width-val';
+    valEl.style.cssText = 'min-width: 38px; text-align: right; font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; transition: opacity 150ms ease;';
+
+    const toggleEl = document.createElement('button');
+    toggleEl.id = 'agy-native-conv-width-toggle';
+    toggleEl.type = 'button';
+    toggleEl.setAttribute('role', 'switch');
+    toggleEl.setAttribute('aria-labelledby', 'agy-native-conv-width-title');
+    toggleEl.style.cssText = 'box-sizing: border-box; position: relative; display: inline-flex; align-items: center; width: 40px; height: 22px; padding: 2px; border-radius: 9999px; border: 1px solid var(--border, rgba(255, 255, 255, 0.14)); cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease; flex-shrink: 0;';
+    const thumbEl = document.createElement('span');
+    thumbEl.id = 'agy-native-conv-width-thumb';
+    thumbEl.style.cssText = 'display: block; width: 16px; height: 16px; border-radius: 9999px; background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); transition: transform 150ms ease; pointer-events: none;';
+    toggleEl.appendChild(thumbEl);
+    toggleEl.addEventListener('click', () => {
+      applyTheme({ convWidthEnabled: !getState().convWidthEnabled });
+    });
+
+    controlsCol.appendChild(rangeEl);
+    controlsCol.appendChild(valEl);
+    controlsCol.appendChild(toggleEl);
+    row.appendChild(copyCol);
+    row.appendChild(controlsCol);
+    hostRow.parentElement.insertBefore(row, hostRow.nextSibling);
+    syncConvWidthControls(st);
+  }
+
+  function cleanupNativeConvWidthControl() {
+    const staleRow = document.getElementById(NATIVE_CONV_WIDTH_ROW_ID);
+    if (staleRow) staleRow.remove();
+    document.querySelectorAll('[data-agy-conv-width-bound], [data-agy-conv-width-paused]').forEach((group) => {
+      syncNativeConvWidthGroupState(group, false);
+      if (group.dataset) delete group.dataset.agyConvWidthBound;
     });
   }
 
@@ -5324,6 +5609,7 @@
     if (removed) return;
     injectMainSidebarButton();
     injectSettingsModalButton();
+    injectNativeConvWidthControl();
     injectOrUpdateSidebarQuotaCard();
     injectOrUpdateTitlebarQuotaPill();
     tryPassiveCaptureQuotaFromModal();
@@ -5464,6 +5750,7 @@
   if (staleSidebarBtn) staleSidebarBtn.remove();
   const staleSettingsBtn = document.getElementById('agy-custom-theme-settings-btn');
   if (staleSettingsBtn) staleSettingsBtn.remove();
+  cleanupNativeConvWidthControl();
   const staleQuotaCard = document.getElementById('agy-quota-sidebar-card');
   if (staleQuotaCard) staleQuotaCard.remove();
   const staleQuotaPill = document.getElementById('agy-quota-titlebar-pill');
