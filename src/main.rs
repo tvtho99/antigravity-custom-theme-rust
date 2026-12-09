@@ -388,9 +388,7 @@ fn run_cli() -> Result<ExitCode, String> {
                     }
                     "--max" => {
                         let v = take_value(rest, &mut idx, "--max")?;
-                        max_results = v
-                            .parse()
-                            .map_err(|_| format!("Invalid --max value: {v}"))?;
+                        max_results = v.parse().map_err(|_| format!("Invalid --max value: {v}"))?;
                     }
                     "--json" => as_json = true,
                     other if other.starts_with('-') => {
@@ -452,13 +450,8 @@ fn run_cli() -> Result<ExitCode, String> {
                 idx += 1;
             }
             let app_dir = default_app_data_dir();
-            let res = export_conversation_markdown(
-                &cid,
-                include_tools,
-                include_thinking,
-                None,
-                &app_dir,
-            );
+            let res =
+                export_conversation_markdown(&cid, include_tools, include_thinking, None, &app_dir);
             if res["ok"].as_bool() != Some(true) {
                 return Err(format!(
                     "Export failed: {}",
@@ -557,14 +550,20 @@ fn run_cli() -> Result<ExitCode, String> {
             } else if found.is_empty() {
                 println!("[proxy-detect] No running local proxies detected.");
             } else {
-                println!("[proxy-detect] Detected {} local proxy candidate(s):", found.len());
+                println!(
+                    "[proxy-detect] Detected {} local proxy candidate(s):",
+                    found.len()
+                );
                 for c in found {
                     let state = if c.reachable {
                         format!("OPEN ({}ms)", c.latency_ms.unwrap_or(0))
                     } else {
                         "ENV (unreachable)".to_string()
                     };
-                    println!("  - {:<28} [{:<17}] {} ({})", c.url, state, c.label, c.source);
+                    println!(
+                        "  - {:<28} [{:<17}] {} ({})",
+                        c.url, state, c.label, c.source
+                    );
                 }
             }
             Ok(ExitCode::SUCCESS)

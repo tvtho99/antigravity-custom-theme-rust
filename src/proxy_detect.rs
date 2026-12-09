@@ -44,7 +44,10 @@ pub fn redact_proxy_url(raw: &str) -> Option<(String, String, u16, String)> {
     } else {
         ("http".to_string(), trimmed)
     };
-    if !matches!(scheme.as_str(), "http" | "https" | "socks5" | "socks5h" | "socks4") {
+    if !matches!(
+        scheme.as_str(),
+        "http" | "https" | "socks5" | "socks5h" | "socks4"
+    ) {
         return None;
     }
     let authority = rest.split('/').next().unwrap_or("");
@@ -194,8 +197,16 @@ pub fn detect_local_proxies() -> Vec<ProxyCandidate> {
     found.sort_by(|a, b| {
         b.reachable
             .cmp(&a.reachable)
-            .then_with(|| b.source.starts_with("env:").cmp(&a.source.starts_with("env:")))
-            .then_with(|| a.latency_ms.unwrap_or(u64::MAX).cmp(&b.latency_ms.unwrap_or(u64::MAX)))
+            .then_with(|| {
+                b.source
+                    .starts_with("env:")
+                    .cmp(&a.source.starts_with("env:"))
+            })
+            .then_with(|| {
+                a.latency_ms
+                    .unwrap_or(u64::MAX)
+                    .cmp(&b.latency_ms.unwrap_or(u64::MAX))
+            })
             .then_with(|| a.port.cmp(&b.port))
     });
     found

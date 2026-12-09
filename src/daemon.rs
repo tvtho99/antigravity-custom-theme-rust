@@ -562,8 +562,7 @@ fn run_session_loop(
             }
             if ready {
                 for (req_id, resp) in rpc_responses.drain(..) {
-                    let safe_resp = if serde_json::to_string(&resp)
-                        .map_or(usize::MAX, |s| s.len())
+                    let safe_resp = if serde_json::to_string(&resp).map_or(usize::MAX, |s| s.len())
                         > MAX_RPC_RESPONSE_BYTES
                     {
                         json!({ "ok": false, "error": "response_too_large" })
@@ -763,7 +762,9 @@ fn run_session_loop(
                         if bname == TRANSCRIPT_BINDING || bname == PASTE_BINDING {
                             let req_id_opt = serde_json::from_str::<Value>(raw)
                                 .ok()
-                                .and_then(|v| v.get("reqId").and_then(Value::as_str).map(str::to_owned))
+                                .and_then(|v| {
+                                    v.get("reqId").and_then(Value::as_str).map(str::to_owned)
+                                })
                                 .filter(|id| !id.is_empty() && id.len() <= 64);
                             let Some(req_id) = req_id_opt else {
                                 continue;
@@ -785,19 +786,20 @@ fn run_session_loop(
                             let paths_owned = Arc::clone(paths);
                             let pending_owned = Arc::clone(pending);
                             let inflight_owned = Arc::clone(&rpc_in_flight);
-                            let spawned = thread::Builder::new()
-                                .name("agy-rpc".into())
-                                .spawn(move || {
-                                    if let Some(pair) = dispatch_rpc(
-                                        &bname_owned,
-                                        &raw_owned,
-                                        &paths_owned,
-                                        &mut |_| json!({ "ok": false, "error": "unsupported" }),
-                                    ) {
-                                        pending_owned.lock().unwrap().rpc_responses.push(pair);
-                                    }
-                                    inflight_owned.fetch_sub(1, Ordering::AcqRel);
-                                });
+                            let spawned =
+                                thread::Builder::new()
+                                    .name("agy-rpc".into())
+                                    .spawn(move || {
+                                        if let Some(pair) = dispatch_rpc(
+                                            &bname_owned,
+                                            &raw_owned,
+                                            &paths_owned,
+                                            &mut |_| json!({ "ok": false, "error": "unsupported" }),
+                                        ) {
+                                            pending_owned.lock().unwrap().rpc_responses.push(pair);
+                                        }
+                                        inflight_owned.fetch_sub(1, Ordering::AcqRel);
+                                    });
                             if spawned.is_err() {
                                 rpc_in_flight.fetch_sub(1, Ordering::AcqRel);
                                 let _ = call(

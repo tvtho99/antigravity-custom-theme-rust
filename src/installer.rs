@@ -194,7 +194,10 @@ pub fn print_status(paths: &AppPaths) {
     } else {
         "not built".to_string()
     };
-    println!("Payload:     {} ({payload_state})", paths.payload_js.display());
+    println!(
+        "Payload:     {} ({payload_state})",
+        paths.payload_js.display()
+    );
 
     let built_channels = ChannelId::ALL
         .iter()

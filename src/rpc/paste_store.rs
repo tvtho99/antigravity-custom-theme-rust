@@ -48,7 +48,11 @@ fn path_to_file_uri(path: &Path) -> String {
         if idx > 0 {
             encoded.push('/');
         }
-        if idx == 0 && seg.len() == 2 && seg.as_bytes()[0].is_ascii_alphabetic() && seg.as_bytes()[1] == b':' {
+        if idx == 0
+            && seg.len() == 2
+            && seg.as_bytes()[0].is_ascii_alphabetic()
+            && seg.as_bytes()[1] == b':'
+        {
             encoded.push(seg.as_bytes()[0].to_ascii_lowercase() as char);
             encoded.push_str("%3A");
             continue;

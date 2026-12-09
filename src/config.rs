@@ -57,6 +57,7 @@ fn is_boolean_field(key: &str) -> bool {
             | "batterySaver"
             | "contextGuard"
             | "composerDrafts"
+            | "convWidthEnabled"
     )
 }
 
@@ -271,6 +272,7 @@ fn validate_fields(fields: &Map<String, Value>, legacy: bool) -> Result<()> {
             "cornerStyle" => matches!(value.as_str(), Some("sharp" | "balanced" | "soft")),
             "videoWallpaperPath" => value.as_str().is_some_and(is_safe_local_video_path),
             "convOverlay" => matches!(value.as_u64(), Some(0..=100)),
+            "convWidth" => matches!(value.as_u64(), Some(30..=100)),
             "fontWeight" => matches!(value.as_u64(), Some(0 | 300 | 400 | 500 | 600 | 700)),
             "userBubblePreset" => matches!(
                 value.as_str(),
@@ -341,6 +343,7 @@ fn parse_map(raw: &str, legacy: bool) -> Result<Map<String, Value>> {
                     | "quotaSyncSeconds"
                     | "mascotScale"
                     | "convOverlay"
+                    | "convWidth"
                     | "fontWeight"
                     | "userBubbleStrength"
                     | "composerWorkingBeamSpeed"
@@ -678,5 +681,32 @@ mod tests {
         );
         assert!(parse_config_patch(&json!({"language": "fr"}).to_string()).is_err());
         assert!(parse_config_patch(&json!({"language": 123}).to_string()).is_err());
+    }
+
+    #[test]
+    fn conversation_width_config_validates_range_and_toggle() {
+        for pct in [30, 50, 75, 100] {
+            let raw = json!({ "convWidthEnabled": true, "convWidth": pct }).to_string();
+            let parsed = parse_config_patch(&raw).unwrap();
+            assert_eq!(parsed["convWidthEnabled"], json!(true));
+            assert_eq!(parsed["convWidth"], json!(pct));
+        }
+        assert_eq!(
+            parse_config_patch(r#"{"convWidthEnabled":false}"#).unwrap()["convWidthEnabled"],
+            json!(false)
+        );
+        for invalid in [
+            json!({"convWidth": 0}),
+            json!({"convWidth": 29}),
+            json!({"convWidth": 101}),
+            json!({"convWidth": 75.5}),
+            json!({"convWidth": "75"}),
+            json!({"convWidthEnabled": "true"}),
+        ] {
+            assert!(parse_config_patch(&invalid.to_string()).is_err());
+        }
+        let legacy = parse_map(r#"{"convWidthEnabled":"true","convWidth":"80"}"#, true).unwrap();
+        assert_eq!(legacy["convWidthEnabled"], json!(true));
+        assert_eq!(legacy["convWidth"], json!(80));
     }
 }

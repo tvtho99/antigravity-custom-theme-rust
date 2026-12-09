@@ -44,20 +44,24 @@ fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
     let end = haystack.len() - needle_lower.len();
     for i in 0..=end {
         let b = haystack[i];
-        if b == first || b == first_upper {
-            if haystack[i..i + needle_lower.len()]
+        if (b == first || b == first_upper)
+            && haystack[i..i + needle_lower.len()]
                 .iter()
                 .zip(needle_lower.iter())
                 .all(|(h, n)| h.to_ascii_lowercase() == *n)
-            {
-                return true;
-            }
+        {
+            return true;
         }
     }
     false
 }
 
-fn line_matches_prefilter(raw: &str, forms: &[String], ascii_only: bool, check_unicode_escape: bool) -> bool {
+fn line_matches_prefilter(
+    raw: &str,
+    forms: &[String],
+    ascii_only: bool,
+    check_unicode_escape: bool,
+) -> bool {
     if ascii_only {
         let h = raw.as_bytes();
         if forms.iter().any(|f| contains_ascii_ci(h, f.as_bytes())) {
@@ -95,7 +99,11 @@ fn find_code_block(source: &str, needle_lower: &str) -> Option<(String, String)>
     None
 }
 
-fn build_snippet(source: &str, needle_lower: &str, max_chars: usize) -> Option<(String, usize, usize)> {
+fn build_snippet(
+    source: &str,
+    needle_lower: &str,
+    max_chars: usize,
+) -> Option<(String, usize, usize)> {
     let clean = source.trim();
     if clean.is_empty() {
         return None;
@@ -277,7 +285,10 @@ pub fn search_transcripts(
     let needle_lower = query.to_lowercase();
     let ascii_only = !has_non_ascii && needle_lower.is_ascii();
     // HTML/angle-bracket ASCII chars like `<`, `>`, `&` may be JSON-escaped as `\u003c` in logs.
-    let check_unicode_escape = !ascii_only || query.bytes().any(|b| matches!(b, b'<' | b'>' | b'&' | b'\''));
+    let check_unicode_escape = !ascii_only
+        || query
+            .bytes()
+            .any(|b| matches!(b, b'<' | b'>' | b'&' | b'\''));
     let prefilter_forms = make_prefilter_needles(&needle_lower);
 
     let all_entries = collect_transcript_entries(app_data_dir);

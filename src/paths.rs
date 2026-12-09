@@ -499,6 +499,31 @@ fn valid_browser_token(token: &str) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn with_source_dir_env<R>(value: Option<&Path>, f: impl FnOnce() -> R) -> R {
+    use std::ffi::OsString;
+    use std::sync::Mutex;
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    struct Restore(Option<OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(prev) => env::set_var("AGY_THEME_SOURCE_DIR", prev),
+                None => env::remove_var("AGY_THEME_SOURCE_DIR"),
+            }
+        }
+    }
+
+    let _mutex = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore(env::var_os("AGY_THEME_SOURCE_DIR"));
+    match value {
+        Some(path) => env::set_var("AGY_THEME_SOURCE_DIR", path),
+        None => env::remove_var("AGY_THEME_SOURCE_DIR"),
+    }
+    f()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -609,30 +634,22 @@ mod tests {
         fs::write(worktree.join("themes").join("themes.json"), b"{}").unwrap();
         fs::write(worktree.join("engine").join("core.js"), b"").unwrap();
 
-        let prev = env::var_os("AGY_THEME_SOURCE_DIR");
-        env::set_var(
-            "AGY_THEME_SOURCE_DIR",
-            fs::canonicalize(&inherited).unwrap(),
-        );
+        let inherited_canon = fs::canonicalize(&inherited).unwrap();
+        with_source_dir_env(Some(&inherited_canon), || {
+            let wt_paths = AppPaths::discover(Some(&worktree));
+            assert_eq!(
+                wt_paths.themes_json,
+                wt_paths.root.join("themes").join("themes.json")
+            );
 
-        let wt_paths = AppPaths::discover(Some(&worktree));
-        assert_eq!(
-            wt_paths.themes_json,
-            wt_paths.root.join("themes").join("themes.json")
-        );
-
-        let rt_paths = AppPaths::discover(Some(&runtime_only));
-        assert_eq!(
-            rt_paths.themes_json,
-            normalize_path(fs::canonicalize(&inherited).unwrap())
-                .join("themes")
-                .join("themes.json")
-        );
-
-        match prev {
-            Some(v) => env::set_var("AGY_THEME_SOURCE_DIR", v),
-            None => env::remove_var("AGY_THEME_SOURCE_DIR"),
-        }
+            let rt_paths = AppPaths::discover(Some(&runtime_only));
+            assert_eq!(
+                rt_paths.themes_json,
+                normalize_path(inherited_canon.clone())
+                    .join("themes")
+                    .join("themes.json")
+            );
+        });
         let _ = fs::remove_dir_all(&base);
     }
 }

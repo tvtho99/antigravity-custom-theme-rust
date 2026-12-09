@@ -12,7 +12,10 @@ const RECENT_TITLE_HEAD_BYTES: u64 = 256 * 1024;
 
 fn classify_tool_bucket(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
-    if lower.contains("run_command") || lower.contains("command_status") || lower.contains("run_checks") {
+    if lower.contains("run_command")
+        || lower.contains("command_status")
+        || lower.contains("run_checks")
+    {
         "commands"
     } else if lower.contains("read_file")
         || lower.contains("view_file")
