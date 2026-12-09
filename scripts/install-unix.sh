@@ -6,7 +6,23 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CLI_BIN="$REPO_ROOT/target/release/agy-theme"
 DAEMON_BIN="$REPO_ROOT/target/release/agy-theme-daemon"
 
+cmd="${1:-install}"
+shift || true
+
+need_build=0
 if [ ! -x "$CLI_BIN" ] || [ ! -x "$DAEMON_BIN" ]; then
+    need_build=1
+elif [ "$cmd" = "install" ] && [ -f "$REPO_ROOT/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+    if [ "$REPO_ROOT/Cargo.toml" -nt "$CLI_BIN" ] || [ "$REPO_ROOT/Cargo.toml" -nt "$DAEMON_BIN" ]; then
+        need_build=1
+    elif [ -f "$REPO_ROOT/Cargo.lock" ] && { [ "$REPO_ROOT/Cargo.lock" -nt "$CLI_BIN" ] || [ "$REPO_ROOT/Cargo.lock" -nt "$DAEMON_BIN" ]; }; then
+        need_build=1
+    elif [ -d "$REPO_ROOT/src" ] && [ -n "$(find "$REPO_ROOT/src" -type f \( -newer "$CLI_BIN" -o -newer "$DAEMON_BIN" \) -print -quit)" ]; then
+        need_build=1
+    fi
+fi
+
+if [ "$need_build" -eq 1 ]; then
     if ! command -v cargo >/dev/null 2>&1; then
         echo "[install-unix] Error: Rust release binaries missing and 'cargo' not found in PATH." >&2
         exit 1
@@ -14,9 +30,6 @@ if [ ! -x "$CLI_BIN" ] || [ ! -x "$DAEMON_BIN" ]; then
     echo "[install-unix] Building Rust release binaries..."
     (cd "$REPO_ROOT" && cargo build --release --locked)
 fi
-
-cmd="${1:-install}"
-shift || true
 
 case "$cmd" in
     --foreground|foreground|run)
