@@ -1,0 +1,2 @@
+Target: D:\workspace\antigravity-custom-theme-rust\target\release\agy-theme.exe --root "d:\workspace\antigravity-custom-theme-rust" launch
+Start in: d:\workspace\antigravity-custom-theme-rust
