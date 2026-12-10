@@ -3662,3 +3662,136 @@ test('native Conversation width settings row coexists side-by-side and yields wh
   assert.equal(convGroup.getAttribute('data-agy-conv-width-paused'), null);
   assert.equal(convGroup.dataset.agyConvWidthBound, undefined);
 });
+
+test('telemetry_proxy resolves core.cloudCodeService.retrieveUserQuotaSummary (boolean arg) and Redux modelQuotaApi fallback', async () => {
+  const proxySrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'telemetry_proxy.js'), 'utf8');
+
+  // 1) Antigravity Desktop 2.0+: agentServiceProvider lacks retrieveUserQuotaSummary,
+  //    while core.cloudCodeService provides it with a boolean `forceRefresh` signature.
+  const ccCalls = [];
+  const cloudCodeService = {
+    loadCodeAssist: async () => ({}),
+    retrieveUserQuotaSummary: async (forceRefresh) => {
+      ccCalls.push(forceRefresh);
+      return {
+        response: {
+          groups: [
+            {
+              displayName: 'Gemini Models',
+              buckets: [
+                {
+                  bucketId: 'gemini-weekly',
+                  displayName: 'Weekly Limit Remaining',
+                  window: 'weekly',
+                  remaining: { case: 'remainingFraction', value: 0.21 },
+                  resetTime: { seconds: 1797166954n, nanos: 0 },
+                },
+                {
+                  bucketId: 'gemini-5h',
+                  displayName: 'Five Hour Limit Remaining',
+                  window: '5h',
+                  remaining: { case: 'remainingFraction', value: 0.89 },
+                  resetTime: { seconds: 1796904742n, nanos: 0 },
+                },
+              ],
+            },
+          ],
+        },
+      };
+    },
+  };
+  const lsOnly = {
+    getCascadeTrajectory: async () => ({}),
+    getUserStatus: async () => ({}),
+  };
+  const fiber1 = {
+    memoizedProps: { value: { core: { cloudCodeService } } },
+    child: { memoizedProps: { value: lsOnly }, child: null, sibling: null },
+    sibling: null,
+  };
+  const rootEl1 = { __reactContainer$abc: fiber1 };
+  const win1 = {};
+  vm.runInNewContext(proxySrc, {
+    window: win1,
+    document: { getElementById: (id) => (id === 'root' ? rootEl1 : null), querySelector: () => null, body: null },
+    WeakRef,
+  });
+
+  const qRes1 = await win1.__AGY_LS_PROXY__('RetrieveUserQuotaSummary', { forceRefresh: false });
+  assert.equal(qRes1.ok, true);
+  assert.deepEqual(ccCalls, [false], 'cloudCodeService must receive boolean false, not an object');
+  assert.equal(qRes1.data.response.groups[0].buckets.length, 2);
+  assert.equal(qRes1.data.response.groups[0].buckets[0].window, 'weekly');
+  assert.equal(qRes1.data.response.groups[0].buckets[0].remainingFraction, 0.21);
+  assert.equal(qRes1.data.response.groups[0].buckets[1].window, '5h');
+  assert.equal(qRes1.data.response.groups[0].buckets[1].remainingFraction, 0.89);
+
+  const qResForce = await win1.__AGY_LS_PROXY__('RetrieveUserQuotaSummary', { forceRefresh: true });
+  assert.equal(qResForce.ok, true);
+  assert.deepEqual(ccCalls, [false, true], 'forceRefresh:true must forward boolean true');
+
+  // 2) Redux modelQuotaApi fallback when cloudCodeService is absent
+  const reduxStore = {
+    getState: () => ({
+      modelQuotaApi: {
+        queries: {
+          all: {
+            status: 'fulfilled',
+            fulfilledTimeStamp: 1796887704330,
+            data: {
+              groups: [
+                {
+                  displayName: 'Gemini Models',
+                  buckets: [
+                    { bucketId: 'gemini-weekly', window: 'weekly', remaining: { case: 'remainingFraction', value: 0.20 } },
+                    { bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: 0.94 } },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  };
+  const fiber2 = {
+    memoizedProps: { store: reduxStore },
+    child: null,
+    sibling: null,
+  };
+  const rootEl2 = { __reactContainer$xyz: fiber2 };
+  const win2 = {};
+  vm.runInNewContext(proxySrc, {
+    window: win2,
+    document: { getElementById: (id) => (id === 'root' ? rootEl2 : null), querySelector: () => null, body: null },
+    WeakRef,
+  });
+
+  const qResRedux = await win2.__AGY_LS_PROXY__('RetrieveUserQuotaSummary', {});
+  assert.equal(qResRedux.ok, true);
+  assert.equal(qResRedux.data.response.groups[0].buckets[0].remainingFraction, 0.20);
+  assert.equal(qResRedux.data.response.groups[0].buckets[1].remainingFraction, 0.94);
+
+  // 3) Legacy Connect-RPC LS client (has both getCascadeTrajectory & retrieveUserQuotaSummary) still receives object arg
+  const legacyArgs = [];
+  const legacyLs = {
+    getCascadeTrajectory: async () => ({}),
+    getUserStatus: async () => ({}),
+    retrieveUserQuotaSummary: async (arg) => {
+      legacyArgs.push(arg);
+      return { response: { groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: '5h', remainingFraction: 0.75 }] }] } };
+    },
+  };
+  const rootEl3 = { __reactContainer$leg: { memoizedProps: { value: legacyLs }, child: null, sibling: null } };
+  const win3 = {};
+  vm.runInNewContext(proxySrc, {
+    window: win3,
+    document: { getElementById: (id) => (id === 'root' ? rootEl3 : null), querySelector: () => null, body: null },
+    WeakRef,
+  });
+
+  const qResLegacy = await win3.__AGY_LS_PROXY__('RetrieveUserQuotaSummary', { forceRefresh: true });
+  assert.equal(qResLegacy.ok, true);
+  assert.equal(legacyArgs.length, 1);
+  assert.equal(legacyArgs[0]?.forceRefresh, true);
+});

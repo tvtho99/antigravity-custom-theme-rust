@@ -4,6 +4,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 const WINDOW_5H_MS: f64 = 18_000_000.0;
 const WINDOW_WEEKLY_MS: f64 = 604_800_000.0;
+// A 5-hour quota window cannot reset more than ~5h (+clock skew) in the future;
+// anything beyond 6h away belongs to a multi-day/weekly window.
+const MAX_5H_RESET_HORIZON_MS: u64 = 6 * 3_600_000;
 
 #[derive(Debug, Clone)]
 struct Sample {
@@ -679,6 +682,51 @@ fn classify_pace(
     }
 }
 
+fn classify_quota_window(
+    explicit_window: &str,
+    hint: &str,
+    reset_ms: Option<u64>,
+    now_ms: u64,
+    allow_5h_fallback: bool,
+) -> Option<&'static str> {
+    let win = explicit_window
+        .trim()
+        .to_ascii_lowercase()
+        .trim_start_matches("quota_window_")
+        .trim_start_matches("quota-window-")
+        .to_string();
+    if !win.is_empty() {
+        if matches!(
+            win.as_str(),
+            "weekly" | "week" | "1w" | "7d" | "7_days" | "7-days"
+        ) || win.contains("week")
+            || win.contains("7d")
+        {
+            return Some("weekly");
+        }
+        if matches!(
+            win.as_str(),
+            "5h" | "5hr" | "5_hours" | "5-hours" | "five_hours" | "five-hours" | "fivehour"
+        ) || win.contains("5h")
+            || win.contains("five")
+            || win.contains("hour")
+        {
+            return Some("5h");
+        }
+    }
+
+    if hint.contains("week") || hint.contains("7d") || hint.contains("1w") {
+        return Some("weekly");
+    }
+    if hint.contains("5h") || hint.contains("five") || hint.contains("hour") {
+        return Some("5h");
+    }
+    if reset_ms.is_some_and(|r| r.saturating_sub(now_ms) > MAX_5H_RESET_HORIZON_MS) {
+        return Some("weekly");
+    }
+    allow_5h_fallback.then_some("5h")
+}
+
 /// Normalizes `RetrieveUserQuotaSummary` and/or `GetUserStatus` into:
 /// - `groups`: rich telemetry quota groups (with `pace`, `5h`, `weekly`)
 /// - `legacyQuotaCache`: exact `agy_quota_cache_v1` schema compatible with `core.js` Sidebar/Titlebar/Halo.
@@ -716,14 +764,22 @@ pub fn normalize_quota_sources(
                 let bname = b.get("displayName").and_then(Value::as_str).unwrap_or("");
                 let bid = b.get("bucketId").and_then(Value::as_str).unwrap_or("");
                 let bwin = b.get("window").and_then(Value::as_str).unwrap_or("");
-                let hint = format!("{bname} {bid} {bwin}").to_ascii_lowercase();
+                let hint = format!("{bname} {bid}").to_ascii_lowercase();
                 let frac = b
                     .get("remainingFraction")
                     .and_then(Value::as_f64)
                     .or_else(|| {
-                        b.get("remaining")
-                            .and_then(|r| r.get("remainingFraction").or_else(|| r.get("value")))
-                            .and_then(Value::as_f64)
+                        let r = b.get("remaining")?;
+                        if let Some(f) = r.get("remainingFraction").and_then(Value::as_f64) {
+                            return Some(f);
+                        }
+                        if r.get("case")
+                            .and_then(Value::as_str)
+                            .is_some_and(|c| c != "remainingFraction")
+                        {
+                            return None;
+                        }
+                        r.get("value").and_then(Value::as_f64)
                     });
                 let Some(frac) = frac.filter(|f| f.is_finite()) else {
                     continue;
@@ -731,13 +787,9 @@ pub fn normalize_quota_sources(
                 let clamped = frac.clamp(0.0, 1.0);
                 let pct = (clamped * 100.0).round() as u64;
                 let reset_ms = parse_iso_ms(b.get("resetTime"));
-                let is_weekly = hint.contains("week") || hint.contains("7d") || hint.contains("1w");
-                let is_5h = hint.contains("5h")
-                    || hint.contains("five")
-                    || hint.contains("hour")
-                    || (!is_weekly && win_5h.is_none());
+                let kind = classify_quota_window(bwin, &hint, reset_ms, now_ms, win_5h.is_none());
 
-                if is_weekly {
+                if kind == Some("weekly") {
                     let pace = classify_pace(clamped, reset_ms, WINDOW_WEEKLY_MS, now_ms);
                     win_wk = Some(json!({
                         "pct": pct,
@@ -747,7 +799,7 @@ pub fn normalize_quota_sources(
                         "disabled": b.get("disabled").and_then(Value::as_bool).unwrap_or(false),
                     }));
                     leg_wk = Some(json!({ "pct": pct, "refreshAt": reset_ms }));
-                } else if is_5h {
+                } else if kind == Some("5h") {
                     let pace = classify_pace(clamped, reset_ms, WINDOW_5H_MS, now_ms);
                     win_5h = Some(json!({
                         "pct": pct,
@@ -776,7 +828,9 @@ pub fn normalize_quota_sources(
         }
     }
 
-    // Fallback to clientModelConfigs[].quotaInfo from GetUserStatus when summary is empty
+    // Fallback to clientModelConfigs[].quotaInfo from GetUserStatus when summary is empty.
+    // Note: GetUserStatus only reports each model's currently binding quota window (5h OR weekly),
+    // so classify by explicit `window` or `resetTime` horizon (>6h => weekly) instead of hardcoding 5h.
     if rich_groups.is_empty() {
         if let Some(configs) = user_status
             .and_then(|u| u.pointer("/userStatus/cascadeModelConfigData/clientModelConfigs"))
@@ -807,35 +861,59 @@ pub fn normalize_quota_sources(
                 let clamped = frac.clamp(0.0, 1.0);
                 let pct = (clamped * 100.0).round() as u64;
                 let reset_ms = parse_iso_ms(qi.get("resetTime"));
-                let replace = by_pool
-                    .get(pool)
-                    .and_then(|prev| prev.pointer("/fiveHour/pct").and_then(Value::as_u64))
+                let qwin = qi.get("window").and_then(Value::as_str).unwrap_or("");
+                let is_weekly =
+                    classify_quota_window(qwin, "", reset_ms, now_ms, true) == Some("weekly");
+                let slot = if is_weekly { "weekly" } else { "fiveHour" };
+                let win_ms = if is_weekly {
+                    WINDOW_WEEKLY_MS
+                } else {
+                    WINDOW_5H_MS
+                };
+
+                let entry = by_pool.entry(pool.to_string()).or_insert_with(|| {
+                    json!({
+                        "name": pool,
+                        "fiveHour": Value::Null,
+                        "weekly": Value::Null,
+                    })
+                });
+                let replace = entry
+                    .get(slot)
+                    .and_then(|prev| prev.get("pct").and_then(Value::as_u64))
                     .is_none_or(|prev_pct| pct < prev_pct);
                 if replace {
-                    let pace = classify_pace(clamped, reset_ms, WINDOW_5H_MS, now_ms);
-                    by_pool.insert(
-                        pool.to_string(),
-                        json!({
-                            "name": pool,
-                            "fiveHour": {
+                    let pace = classify_pace(clamped, reset_ms, win_ms, now_ms);
+                    if let Some(obj) = entry.as_object_mut() {
+                        obj.insert(
+                            slot.to_string(),
+                            json!({
                                 "pct": pct,
                                 "remaining": round4(clamped),
                                 "refreshAt": reset_ms,
                                 "pace": pace,
                                 "disabled": false,
-                            },
-                            "weekly": Value::Null,
-                        }),
-                    );
+                            }),
+                        );
+                    }
                 }
             }
             for (name, entry) in by_pool {
-                let fh = entry.get("fiveHour").cloned().unwrap_or(Value::Null);
+                let leg_slot = |slot: &str| {
+                    entry.get(slot).and_then(|v| {
+                        v.get("pct").and_then(Value::as_u64).map(|pct| {
+                            json!({
+                                "pct": pct,
+                                "refreshAt": v.get("refreshAt").cloned().unwrap_or(Value::Null),
+                            })
+                        })
+                    })
+                };
                 legacy_groups.push(json!({
                     "fullLabel": name,
                     "label": name,
-                    "fiveHour": { "pct": fh["pct"], "refreshAt": fh["refreshAt"] },
-                    "weekly": Value::Null,
+                    "fiveHour": leg_slot("fiveHour"),
+                    "weekly": leg_slot("weekly"),
                 }));
                 rich_groups.push(entry);
             }
@@ -1097,5 +1175,102 @@ mod tests {
         let leg = legacy.expect("legacy quota cache should be emitted");
         assert_eq!(leg["groups"][0]["fiveHour"]["pct"].as_u64(), Some(72));
         assert_eq!(leg["groups"][0]["weekly"]["pct"].as_u64(), Some(91));
+    }
+
+    #[test]
+    fn normalizes_user_status_fallback_weekly_by_reset_horizon_not_five_hour() {
+        // Now = 2026-12-10T07:00:00Z (1_796_886_000_000 ms)
+        let now_ms = 1_796_886_000_000u64;
+        let user_status = json!({
+            "userStatus": {
+                "cascadeModelConfigData": {
+                    "clientModelConfigs": [
+                        {
+                            "label": "Gemini 4 Neon (High)",
+                            // ~3d 5h in the future -> weekly window, NOT 5h!
+                            "quotaInfo": {
+                                "remainingFraction": 0.21,
+                                "resetTime": "2026-12-13T13:00:00.000Z"
+                            }
+                        },
+                        {
+                            "label": "Claude Opus 5.5 (High)",
+                            // ~4h 30m in the future -> 5h window
+                            "quotaInfo": {
+                                "remainingFraction": 0.94,
+                                "resetTime": "2026-12-10T11:30:00.000Z"
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let (rich, legacy) = normalize_quota_sources(None, Some(&user_status), now_ms);
+        let gemini = rich
+            .iter()
+            .find(|g| g["name"] == "Gemini Models")
+            .expect("gemini group");
+        assert!(
+            gemini["fiveHour"].is_null(),
+            "weekly quotaInfo must not be mislabeled as fiveHour"
+        );
+        assert_eq!(gemini["weekly"]["pct"].as_u64(), Some(21));
+
+        let claude = rich
+            .iter()
+            .find(|g| g["name"] == "Claude Models")
+            .expect("claude group");
+        assert_eq!(claude["fiveHour"]["pct"].as_u64(), Some(94));
+        assert!(claude["weekly"].is_null());
+
+        let leg = legacy.expect("legacy cache");
+        let leg_gem = leg["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["label"] == "Gemini Models")
+            .unwrap();
+        assert!(leg_gem["fiveHour"].is_null());
+        assert_eq!(leg_gem["weekly"]["pct"].as_u64(), Some(21));
+    }
+
+    #[test]
+    fn normalizes_proto_oneof_remaining_and_ignores_remaining_amount() {
+        let now_ms = 1_796_886_000_000u64;
+        let summary = json!({
+            "response": {
+                "groups": [{
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                        {
+                            "bucketId": "gemini-weekly",
+                            "displayName": "Weekly Limit Remaining",
+                            "window": "weekly",
+                            "remaining": { "case": "remainingFraction", "value": 0.1864 },
+                            "resetTime": "2026-12-13T13:02:34.000Z"
+                        },
+                        {
+                            "bucketId": "gemini-5h",
+                            "displayName": "Five Hour Limit Remaining",
+                            "window": "5h",
+                            "remaining": { "case": "remainingFraction", "value": 0.8915 },
+                            "resetTime": "2026-12-10T12:12:22.000Z"
+                        },
+                        {
+                            "bucketId": "credits-extra",
+                            "displayName": "Extra Credits",
+                            "remaining": { "case": "remainingAmount", "value": 5000 }
+                        }
+                    ]
+                }]
+            }
+        });
+        let (rich, legacy) = normalize_quota_sources(Some(&summary), None, now_ms);
+        assert_eq!(rich.len(), 1);
+        assert_eq!(rich[0]["fiveHour"]["pct"].as_u64(), Some(89));
+        assert_eq!(rich[0]["weekly"]["pct"].as_u64(), Some(19));
+        let leg = legacy.expect("legacy cache");
+        assert_eq!(leg["groups"][0]["fiveHour"]["pct"].as_u64(), Some(89));
+        assert_eq!(leg["groups"][0]["weekly"]["pct"].as_u64(), Some(19));
     }
 }

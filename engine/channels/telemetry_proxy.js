@@ -17,6 +17,8 @@
 
   let cachedLsRef = null;
   let cachedLsAt = 0;
+  let cachedQuotaRef = null;
+  let cachedQuotaAt = 0;
   let cachedMgrRef = null;
   let cachedMgrAt = 0;
   let cachedReduxRef = null;
@@ -92,6 +94,10 @@
       && (isFn(v.getUserStatus) || isFn(v.retrieveUserQuotaSummary));
   }
 
+  function isQuotaClient(v) {
+    return isObj(v) && isFn(v.retrieveUserQuotaSummary);
+  }
+
   function isAgentMgr(v) {
     return isObj(v) && isFn(v.peek) && isFn(v.getAgentStates);
   }
@@ -100,7 +106,7 @@
     if (!isObj(v) || !isFn(v.getState)) return false;
     try {
       const st = v.getState();
-      return Boolean(st && isObj(st.trajectorySummaries));
+      return Boolean(st && (isObj(st.trajectorySummaries) || isObj(st.modelQuotaApi)));
     } catch (e) {
       return false;
     }
@@ -125,18 +131,23 @@
 
   function scanFibers(force) {
     const now = Date.now();
-    if (!force && cachedLsRef?.deref() && now - cachedLsAt < CACHE_TTL_MS) {
+    const hasFreshCache = !force
+      && (cachedLsRef?.deref() || cachedQuotaRef?.deref())
+      && now - Math.max(cachedLsAt, cachedQuotaAt) < CACHE_TTL_MS;
+    if (hasFreshCache) {
       return {
-        ls: cachedLsRef.deref(),
+        ls: cachedLsRef?.deref() || null,
+        quotaSvc: cachedQuotaRef?.deref() || null,
         mgr: cachedMgrRef?.deref() || null,
         redux: cachedReduxRef?.deref() || null,
       };
     }
     const start = rootFiber();
     let ls = cachedLsRef?.deref() || null;
+    let quotaSvc = cachedQuotaRef?.deref() || null;
     let mgr = cachedMgrRef?.deref() || null;
     let redux = cachedReduxRef?.deref() || null;
-    if (force) { ls = null; mgr = null; redux = null; }
+    if (force) { ls = null; quotaSvc = null; mgr = null; redux = null; }
 
     if (start) {
       const q = [start];
@@ -151,27 +162,89 @@
 
         const props = f.memoizedProps;
         if (isObj(props)) {
-          const vals = [props.value, props.store, props.client, props.lsClient];
+          const vals = [props.value, props.store, props.client, props.lsClient, props.cloudCodeService];
           for (let i = 0; i < vals.length; i++) {
             const v = vals[i];
             if (!ls && isLsClient(v)) ls = v;
+            if (!quotaSvc && isQuotaClient(v)) quotaSvc = v;
             if (!mgr && isAgentMgr(v)) mgr = v;
             if (!redux && isReduxStore(v)) redux = v;
             if (isObj(v)) {
               if (!ls && isLsClient(v.client)) ls = v.client;
               if (!ls && isLsClient(v.lsClient)) ls = v.lsClient;
+              if (!quotaSvc && isQuotaClient(v.cloudCodeService)) quotaSvc = v.cloudCodeService;
+              if (!quotaSvc && isObj(v.core) && isQuotaClient(v.core.cloudCodeService)) quotaSvc = v.core.cloudCodeService;
+              if (!quotaSvc && isQuotaClient(v.client)) quotaSvc = v.client;
+              if (!quotaSvc && isQuotaClient(v.lsClient)) quotaSvc = v.lsClient;
+              if (!redux && isReduxStore(v.store)) redux = v.store;
             }
           }
         }
-        if (ls && mgr && redux) break;
+        if (ls && quotaSvc && mgr && redux) break;
         if (f.child) q.push(f.child);
         if (f.sibling) q.push(f.sibling);
       }
     }
+    if (!quotaSvc && isQuotaClient(ls)) quotaSvc = ls;
     if (ls) { cachedLsRef = wr(ls); cachedLsAt = now; }
+    if (quotaSvc) { cachedQuotaRef = wr(quotaSvc); cachedQuotaAt = now; }
     if (mgr) { cachedMgrRef = wr(mgr); cachedMgrAt = now; }
     if (redux) { cachedReduxRef = wr(redux); cachedReduxAt = now; }
-    return { ls, mgr, redux };
+    return { ls, quotaSvc, mgr, redux };
+  }
+
+  function projectQuotaBucket(b) {
+    let remainingFraction;
+    if (typeof b?.remainingFraction === 'number' && Number.isFinite(b.remainingFraction)) {
+      remainingFraction = b.remainingFraction;
+    } else if (isObj(b?.remaining)) {
+      if (b.remaining.case === 'remainingFraction' && typeof b.remaining.value === 'number' && Number.isFinite(b.remaining.value)) {
+        remainingFraction = b.remaining.value;
+      } else if (typeof b.remaining.remainingFraction === 'number' && Number.isFinite(b.remaining.remainingFraction)) {
+        remainingFraction = b.remaining.remainingFraction;
+      }
+    }
+    return {
+      bucketId: typeof b?.bucketId === 'string' ? b.bucketId : '',
+      displayName: typeof b?.displayName === 'string' ? b.displayName : '',
+      window: typeof b?.window === 'string' ? b.window : undefined,
+      disabled: Boolean(b?.disabled),
+      remainingFraction,
+      resetTime: tsIso(b?.resetTime),
+    };
+  }
+
+  function projectQuotaSummary(r) {
+    const rootObj = r?.response || r || {};
+    const groups = Array.isArray(rootObj.groups)
+      ? rootObj.groups.filter(isObj).map((g) => ({
+          displayName: typeof g.displayName === 'string' ? g.displayName : '',
+          buckets: Array.isArray(g.buckets) ? g.buckets.filter(isObj).map(projectQuotaBucket) : [],
+        }))
+      : [];
+    return { response: { groups } };
+  }
+
+  function readReduxQuotaSummary(redux) {
+    try {
+      const queries = redux?.getState?.()?.modelQuotaApi?.queries;
+      if (!isObj(queries)) return null;
+      let best = null;
+      let bestTs = -1;
+      for (const entry of Object.values(queries)) {
+        if (!isObj(entry) || !isObj(entry.data) || !Array.isArray(entry.data.groups) || !entry.data.groups.length) continue;
+        const ts = typeof entry.fulfilledTimeStamp === 'number' ? entry.fulfilledTimeStamp : 0;
+        if (!best || ts >= bestTs) {
+          best = entry.data;
+          bestTs = ts;
+        }
+      }
+      if (!best) return null;
+      const projected = projectQuotaSummary(best);
+      return projected.response.groups.length ? projected : null;
+    } catch (e) {
+      return null;
+    }
   }
 
   function projectContextWindowUsage(cwu) {
@@ -221,10 +294,10 @@
   async function invoke(method, params) {
     if (!ALLOWED.has(method)) return { ok: false, error: 'disallowed_method' };
     const p = isObj(params) ? params : {};
-    const { ls, mgr, redux } = scanFibers(false);
+    let { ls, quotaSvc, mgr, redux } = scanFibers(false);
 
     if (method === 'Probe') {
-      return { ok: true, data: { available: Boolean(ls), hasMgr: Boolean(mgr), hasRedux: Boolean(redux) } };
+      return { ok: true, data: { available: Boolean(ls), hasQuotaService: Boolean(quotaSvc), hasMgr: Boolean(mgr), hasRedux: Boolean(redux) } };
     }
 
     if (method === 'PeekContextState') {
@@ -249,6 +322,36 @@
           ...(live?.compactedAtStepIndices ? { compactedAtStepIndices: live.compactedAtStepIndices } : {}),
         },
       };
+    }
+
+    if (method === 'RetrieveUserQuotaSummary') {
+      if (!quotaSvc) {
+        const fresh = scanFibers(true);
+        ls = fresh.ls;
+        quotaSvc = fresh.quotaSvc;
+        mgr = fresh.mgr;
+        redux = fresh.redux;
+      }
+      if (isQuotaClient(quotaSvc)) {
+        try {
+          // Antigravity Desktop 2.0+ core.cloudCodeService takes a boolean `forceRefresh`,
+          // while legacy Connect-RPC LS clients take `{ forceRefresh: true }` / `{}`.
+          const arg = isLsClient(quotaSvc)
+            ? (p.forceRefresh ? { forceRefresh: true } : {})
+            : Boolean(p.forceRefresh);
+          const r = await quotaSvc.retrieveUserQuotaSummary(arg);
+          const projected = projectQuotaSummary(r);
+          if (projected.response.groups.length) return { ok: true, data: projected };
+        } catch (err) {
+          cachedQuotaRef = null;
+          const cachedSummary = !p.forceRefresh ? readReduxQuotaSummary(redux) : null;
+          if (cachedSummary) return { ok: true, data: cachedSummary };
+          return { ok: false, error: String(err?.message || err || 'quota_summary_error') };
+        }
+      }
+      const reduxSummary = readReduxQuotaSummary(redux);
+      if (reduxSummary) return { ok: true, data: reduxSummary };
+      return { ok: false, error: ls ? 'method_missing' : 'renderer_ls_unavailable' };
     }
 
     if (!ls) return { ok: false, error: 'renderer_ls_unavailable' };
@@ -276,24 +379,6 @@
             },
           },
         };
-      }
-
-      if (method === 'RetrieveUserQuotaSummary') {
-        if (!isFn(ls.retrieveUserQuotaSummary)) return { ok: false, error: 'method_missing' };
-        const r = await ls.retrieveUserQuotaSummary(p.forceRefresh ? { forceRefresh: true } : {});
-        const rootObj = r?.response || r || {};
-        const groups = Array.isArray(rootObj.groups) ? rootObj.groups.map((g) => ({
-          displayName: typeof g?.displayName === 'string' ? g.displayName : '',
-          buckets: Array.isArray(g?.buckets) ? g.buckets.map((b) => ({
-            bucketId: typeof b?.bucketId === 'string' ? b.bucketId : '',
-            displayName: typeof b?.displayName === 'string' ? b.displayName : '',
-            window: typeof b?.window === 'string' ? b.window : undefined,
-            disabled: Boolean(b?.disabled),
-            remainingFraction: b?.remainingFraction ?? (b?.remaining?.case === 'remainingFraction' ? b.remaining.value : b?.remaining?.remainingFraction),
-            resetTime: tsIso(b?.resetTime),
-          })) : [],
-        })) : [];
-        return { ok: true, data: { response: { groups } } };
       }
 
       if (method === 'GetCascadeTrajectory') {

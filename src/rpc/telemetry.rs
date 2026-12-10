@@ -19,6 +19,7 @@ struct TelemetryState {
     last_quota_groups: Vec<Value>,
     last_legacy_quota: Option<Value>,
     last_quota_updated_ms: u64,
+    last_quota_from_summary: bool,
     last_speed_by_cid: HashMap<String, Value>,
     last_sig_by_cid: HashMap<String, String>,
 }
@@ -59,11 +60,20 @@ pub fn latest_ls_quota() -> Option<(Value, u64)> {
         .map(|q| (q, st.last_quota_updated_ms))
 }
 
-/// Returns true when fresh LS/Proxy quota was received recently enough to skip spawning
-/// the heavy hidden Electron Settings window in `daemon.rs`.
+/// Returns true when fresh authoritative LS/Proxy quota was received recently enough to skip
+/// spawning the heavy hidden Electron Settings window in `daemon.rs`.
+/// Partial single-window `GetUserStatus` fallbacks return `false` so Settings sync can still fill missing windows.
 pub fn has_fresh_ls_quota(max_age: Duration) -> bool {
     let st = state_lock().lock().unwrap();
     if st.last_legacy_quota.is_none() || st.last_quota_updated_ms == 0 {
+        return false;
+    }
+    let has_complete = st.last_quota_from_summary
+        || st.last_quota_groups.iter().any(|g| {
+            g.get("fiveHour").is_some_and(Value::is_object)
+                && g.get("weekly").is_some_and(Value::is_object)
+        });
+    if !has_complete {
         return false;
     }
     let age_ms = now_ms().saturating_sub(st.last_quota_updated_ms);
@@ -247,13 +257,26 @@ fn handle_compute(req: &Value) -> (Value, Option<Value>) {
     let quota_summary = req.get("quotaSummary").filter(|v| v.is_object());
     let user_status = req.get("userStatus").filter(|v| v.is_object());
     if quota_summary.is_some() || user_status.is_some() {
+        let summary_has_groups = quota_summary
+            .and_then(|v| v.get("response").or(Some(v)))
+            .and_then(|v| v.get("groups"))
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
         let (groups, legacy) = normalize_quota_sources(quota_summary, user_status, now);
         if !groups.is_empty() {
-            st.last_quota_groups = groups;
-            st.last_quota_updated_ms = now;
-            if let Some(leg) = legacy {
-                st.last_legacy_quota = Some(leg.clone());
-                broadcast_legacy = Some(leg);
+            // Do not overwrite a recent authoritative quotaSummary (both 5h & weekly)
+            // with a partial single-window GetUserStatus fallback.
+            let keep_recent_summary = !summary_has_groups
+                && st.last_quota_from_summary
+                && now.saturating_sub(st.last_quota_updated_ms) < 10 * 60 * 1000;
+            if !keep_recent_summary {
+                st.last_quota_groups = groups;
+                st.last_quota_updated_ms = now;
+                st.last_quota_from_summary = summary_has_groups;
+                if let Some(leg) = legacy {
+                    st.last_legacy_quota = Some(leg.clone());
+                    broadcast_legacy = Some(leg);
+                }
             }
         }
     }
@@ -363,5 +386,56 @@ mod tests {
         let (second, _) = handle_request(&req2);
         assert_eq!(second["unchanged"].as_bool(), Some(true));
         assert_eq!(second["sig"].as_str(), Some(sig.as_str()));
+    }
+
+    #[test]
+    fn partial_user_status_does_not_clobber_recent_quota_summary() {
+        let summary_req = json!({
+            "action": "compute",
+            "conversationId": "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "connection": "renderer-proxy",
+            "force": true,
+            "quotaSummary": {
+                "response": {
+                    "groups": [{
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            { "bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.89 },
+                            { "bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.21 }
+                        ]
+                    }]
+                }
+            }
+        });
+        let (r1, leg1) = handle_request(&summary_req);
+        assert!(leg1.is_some());
+        assert_eq!(r1["groups"][0]["fiveHour"]["pct"].as_u64(), Some(89));
+        assert_eq!(r1["groups"][0]["weekly"]["pct"].as_u64(), Some(21));
+        assert!(has_fresh_ls_quota(Duration::from_secs(60)));
+
+        // Subsequent partial GetUserStatus-only poll must not wipe the recent full summary
+        let fallback_req = json!({
+            "action": "compute",
+            "conversationId": "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "connection": "renderer-proxy",
+            "force": true,
+            "userStatus": {
+                "userStatus": {
+                    "cascadeModelConfigData": {
+                        "clientModelConfigs": [{
+                            "label": "Gemini 4 Neon (High)",
+                            "quotaInfo": {
+                                "remainingFraction": 0.21,
+                                "resetTime": "2030-12-13T13:00:00.000Z"
+                            }
+                        }]
+                    }
+                }
+            }
+        });
+        let (r2, leg2) = handle_request(&fallback_req);
+        assert!(leg2.is_none());
+        assert_eq!(r2["groups"][0]["fiveHour"]["pct"].as_u64(), Some(89));
+        assert_eq!(r2["groups"][0]["weekly"]["pct"].as_u64(), Some(21));
     }
 }

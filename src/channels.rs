@@ -164,7 +164,7 @@ impl ChannelId {
             ChannelId::WorkspaceErgo => 36 * 1024,
             ChannelId::InputHelpers => 28 * 1024,
             ChannelId::TranscriptTools => 48 * 1024,
-            ChannelId::TelemetryBar => 72 * 1024,
+            ChannelId::TelemetryBar => 84 * 1024,
             ChannelId::HostPerf => 24 * 1024,
             ChannelId::ContextGuard => 20 * 1024,
             ChannelId::ComposerDrafts => 16 * 1024,

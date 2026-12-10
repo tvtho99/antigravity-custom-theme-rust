@@ -728,7 +728,11 @@
         if (selectedPoolIdx >= groups.length) selectedPoolIdx = 0;
         if (groups.length > 1) {
           groups.forEach((g, idx) => {
-            const tab = mk('button', 'pool-tab', String(g.name || 'Pool').replace(/\s*Models?$/i, '').slice(0, 12));
+            const rawName = String(g.name || 'Pool');
+            const shortName = /claude.*gpt|gpt.*claude/i.test(rawName)
+              ? 'Claude/GPT'
+              : rawName.replace(/\s*Models?$/i, '').trim().slice(0, 12);
+            const tab = mk('button', 'pool-tab', shortName || 'Pool');
             tab.type = 'button';
             tab.setAttribute('data-active', idx === selectedPoolIdx ? '1' : '0');
             tab.addEventListener('click', (ev) => {
