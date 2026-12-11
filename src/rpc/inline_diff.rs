@@ -42,16 +42,24 @@ const SENSITIVE_FILE_NAMES: &[&str] = &[
 ];
 
 pub fn is_sensitive_path(path: &Path) -> bool {
+    let mut last_segment: Option<String> = None;
     for comp in path.components() {
         if let Component::Normal(os) = comp {
-            let lower = os.to_string_lossy().to_ascii_lowercase();
-            if SENSITIVE_DIR_SEGMENTS.contains(&lower.as_str()) {
-                return true;
+            let raw = os.to_string_lossy();
+            for seg in raw.split(['/', '\\']).filter(|s| !s.is_empty()) {
+                let lower = seg.to_ascii_lowercase();
+                if SENSITIVE_DIR_SEGMENTS.contains(&lower.as_str()) {
+                    return true;
+                }
+                last_segment = Some(lower);
             }
         }
     }
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        let lower = name.to_ascii_lowercase();
+    if let Some(lower) = last_segment.or_else(|| {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+    }) {
         if SENSITIVE_FILE_NAMES.contains(&lower.as_str())
             || lower.starts_with(".env.")
             || lower.ends_with(".pem")
@@ -306,6 +314,8 @@ mod tests {
     #[test]
     fn blocks_sensitive_paths_and_unc() {
         assert!(is_sensitive_path(Path::new("/home/user/.ssh/id_rsa")));
+        assert!(is_sensitive_path(Path::new("/home/user/repo/.env.local")));
+        assert!(is_sensitive_path(Path::new("C:\\Users\\me\\.ssh\\config")));
         assert!(is_sensitive_path(Path::new("C:\\repo\\.env.local")));
         assert!(is_sensitive_path(Path::new("C:\\repo\\server.pem")));
         assert!(!is_sensitive_path(Path::new("C:\\repo\\src\\main.rs")));

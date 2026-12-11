@@ -345,8 +345,13 @@ fn handle_compute(req: &Value) -> (Value, Option<Value>) {
 mod tests {
     use super::*;
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn delta_sig_short_circuits_unchanged_polls() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        *state_lock().lock().unwrap() = TelemetryState::default();
+
         let req = json!({
             "action": "compute",
             "conversationId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
@@ -390,6 +395,9 @@ mod tests {
 
     #[test]
     fn partial_user_status_does_not_clobber_recent_quota_summary() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        *state_lock().lock().unwrap() = TelemetryState::default();
+
         let summary_req = json!({
             "action": "compute",
             "conversationId": "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee",

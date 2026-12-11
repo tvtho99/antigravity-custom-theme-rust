@@ -1302,12 +1302,35 @@ test('workbench and effort_slider ignore virtualized diff row mutations inside [
 });
 
 test('dom_bus consolidates multiple subscribers into 1 MutationObserver and batches measure before mutate', async () => {
+  const domBusSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'dom_bus.js'), 'utf8');
   const domBus = require(path.join(__dirname, '..', 'engine', 'dom_bus.js'));
   const stats = domBus.getStats();
   assert.equal(typeof domBus.subscribe, 'function');
   assert.equal(typeof domBus.measure, 'function');
   assert.equal(typeof domBus.mutate, 'function');
-  assert.equal(stats.perfMode, 'balanced');
+  assert.ok(['balanced', 'performance'].includes(stats.perfMode));
+
+  for (const [nav, expectedMode] of [
+    [{ hardwareConcurrency: 8 }, 'balanced'],
+    [{ hardwareConcurrency: 4 }, 'performance'],
+    [{ hardwareConcurrency: 4, deviceMemory: 8 }, 'balanced'],
+  ]) {
+    const sbWin = { navigator: nav };
+    const sb = {
+      window: sbWin,
+      navigator: nav,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      WeakMap,
+    };
+    vm.runInNewContext(domBusSrc, sb);
+    const bus = sbWin.__AGY_DOM_BUS__;
+    assert.ok(bus, 'dom_bus UMD should attach __AGY_DOM_BUS__ to window');
+    assert.equal(bus.getStats().perfMode, expectedMode);
+    bus.dispose();
+  }
 
   const capsPerf = domBus.setPerformanceMode('performance', { explicit: true });
   assert.equal(capsPerf.maxFps, 60);
