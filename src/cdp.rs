@@ -754,7 +754,7 @@ pub(crate) fn discover_session_pages(
             .iter()
             .filter_map(|page| managed_origin_candidate(&page.url))
         {
-            if !probed.insert(port) {
+            if !probed.insert(origin) {
                 continue;
             }
             let timeout = time_remaining(deadline)?.min(Duration::from_millis(200));
@@ -794,13 +794,16 @@ fn time_remaining(deadline: Instant) -> Result<Duration> {
 }
 
 fn managed_origin_candidate(url: &str) -> Option<(u16, &str)> {
-    const ORIGIN_PREFIX: &str = "https://127.0.0.1:";
-    let address = url.strip_prefix(ORIGIN_PREFIX)?.split('/').next()?;
+    const ORIGIN_PREFIXES: [&str; 2] = ["https://127.0.0.1:", "http://127.0.0.1:"];
+    let (prefix, rest) = ORIGIN_PREFIXES
+        .iter()
+        .find_map(|prefix| url.strip_prefix(prefix).map(|rest| (*prefix, rest)))?;
+    let address = rest.split('/').next()?;
     if address.starts_with('0') || !address.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     let port = address.parse::<u16>().ok()?;
-    Some((port, &url[..ORIGIN_PREFIX.len() + address.len()]))
+    Some((port, &url[..prefix.len() + address.len()]))
 }
 
 fn check_browser_endpoint(endpoint: &str, port: u16, token: &str) -> Result<()> {
@@ -966,9 +969,21 @@ mod tests {
             managed_origin_candidate("https://127.0.0.1:4021/project"),
             Some((4021, "https://127.0.0.1:4021"))
         );
+        assert_eq!(
+            managed_origin_candidate("http://127.0.0.1:63730/c/abc"),
+            Some((63730, "http://127.0.0.1:63730"))
+        );
+        assert_eq!(
+            managed_origin_candidate("http://127.0.0.1:63730"),
+            Some((63730, "http://127.0.0.1:63730"))
+        );
         for wrong in [
-            "http://127.0.0.1:4021/",
+            "ws://127.0.0.1:4021/",
+            "http://localhost:4021/",
             "https://localhost:4021/",
+            "http://127.0.0.1:04021/",
+            "http://127.0.0.1:0/",
+            "http://127.0.0.1:4021?view=1",
             "https://127.0.0.1:04021/",
             "https://127.0.0.1:0/",
             "https://127.0.0.1:4021?view=1",

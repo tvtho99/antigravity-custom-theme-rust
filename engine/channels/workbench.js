@@ -222,7 +222,7 @@
     }
 
     function syncIframeThemeVars() {
-      const frames = document.querySelectorAll('iframe[src^="plugin://"], iframe[src^="https://127.0.0.1"]');
+      const frames = document.querySelectorAll('iframe[src^="plugin://"], iframe[src^="https://127.0.0.1"], iframe[src^="http://127.0.0.1"]');
       if (!frames.length) return;
       const cs = getComputedStyle(document.documentElement);
       const vars = {};
