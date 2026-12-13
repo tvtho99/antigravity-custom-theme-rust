@@ -3818,3 +3818,73 @@ test('telemetry_proxy resolves core.cloudCodeService.retrieveUserQuotaSummary (b
   assert.equal(legacyArgs.length, 1);
   assert.equal(legacyArgs[0]?.forceRefresh, true);
 });
+
+test('workbench syncs theme CSS vars to plugin://, https://127.0.0.1, and http://127.0.0.1 iframes', () => {
+  const wbSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'workbench.js'), 'utf8');
+  let factory = null;
+  let scheduledScan = null;
+  const queriedSelectors = [];
+  const makeFrame = (src) => {
+    const posted = [];
+    return {
+      src,
+      posted,
+      contentWindow: {
+        postMessage(msg, targetOrigin) {
+          posted.push({ msg, targetOrigin });
+        },
+      },
+    };
+  };
+  const frames = [
+    makeFrame('plugin://ext/view'),
+    makeFrame('https://127.0.0.1:4021/panel'),
+    makeFrame('http://127.0.0.1:63730/panel'),
+    makeFrame('https://example.com/untrusted'),
+  ];
+
+  vm.runInNewContext(wbSrc, {
+    window: { __AGY_CHANNELS__: { register(id, f) { if (id === 'workbench') factory = f; } } },
+    document: {
+      head: { appendChild() {} },
+      body: {},
+      documentElement: { appendChild() {} },
+      getElementById: () => null,
+      createElement: () => ({ setAttribute() {}, style: {}, remove() {} }),
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        queriedSelectors.push(sel);
+        if (!sel.includes('iframe')) return [];
+        const prefixes = Array.from(sel.matchAll(/iframe\[src\^="([^"]+)"\]/g), (m) => m[1]);
+        return frames.filter((f) => prefixes.some((p) => f.src.startsWith(p)));
+      },
+      addEventListener() {},
+    },
+    getComputedStyle: () => ({
+      getPropertyValue: (name) => (name === '--background' ? '#101218' : name === '--accent' ? '#38bdf8' : ''),
+    }),
+    AbortController,
+    setTimeout: (fn) => { scheduledScan = fn; return 1; },
+    clearTimeout() {},
+  });
+
+  const ctrl = factory();
+  assert.equal(typeof scheduledScan, 'function');
+  scheduledScan();
+
+  const iframeSel = queriedSelectors.find((s) => s.includes('iframe'));
+  assert.ok(iframeSel, 'expected workbench to query iframes');
+  assert.ok(iframeSel.includes('iframe[src^="plugin://"]'));
+  assert.ok(iframeSel.includes('iframe[src^="https://127.0.0.1"]'));
+  assert.ok(iframeSel.includes('iframe[src^="http://127.0.0.1"]'));
+
+  for (const frame of frames.slice(0, 3)) {
+    assert.equal(frame.posted.length, 1, `expected theme vars posted to ${frame.src}`);
+    assert.deepEqual(JSON.parse(JSON.stringify(frame.posted[0])), {
+      msg: { type: 'agy-theme-vars', vars: { '--background': '#101218', '--accent': '#38bdf8' } },
+      targetOrigin: '*',
+    });
+  }
+  assert.equal(frames[3].posted.length, 0, 'unrelated origin iframe must not receive theme vars');
+  ctrl.dispose();
+});
