@@ -143,10 +143,54 @@ pub fn process_memory_stats(pid: u32) -> Option<MemoryStats> {
     })
 }
 
-/// Ask Windows to reclaim idle working-set pages immediately after transient payload injection.
+/// Raise a below-normal/idle daemon process back to normal priority on Windows.
+/// Task Scheduler defaults to priority 7 (BelowNormal), which starves CDP discovery
+/// and multi-megabyte payload writes whenever host CPU hits 100%.
+#[cfg(windows)]
+pub fn ensure_normal_priority() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetPriorityClass, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS,
+        IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+    };
+    unsafe {
+        let process = GetCurrentProcess();
+        let current = GetPriorityClass(process);
+        if current == BELOW_NORMAL_PRIORITY_CLASS || current == IDLE_PRIORITY_CLASS {
+            let _ = SetPriorityClass(process, NORMAL_PRIORITY_CLASS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn ensure_normal_priority() {}
+
+/// Ask Windows to reclaim idle working-set pages with a cooldown so transient
+/// reconnect bursts do not thrash page faults.
 #[cfg(windows)]
 pub fn trim_working_set() {
+    use std::sync::atomic::AtomicU64;
+    use std::time::Instant;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+
+    const TRIM_COOLDOWN_SECS: u64 = 60;
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    static LAST_TRIM_SECS: AtomicU64 = AtomicU64::new(0);
+
+    let now_secs = EPOCH
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_secs()
+        .saturating_add(1);
+    let prev = LAST_TRIM_SECS.load(Ordering::Relaxed);
+    if prev != 0 && now_secs.saturating_sub(prev) < TRIM_COOLDOWN_SECS {
+        return;
+    }
+    if LAST_TRIM_SECS
+        .compare_exchange(prev, now_secs, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
     unsafe {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }

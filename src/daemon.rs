@@ -19,7 +19,7 @@ use crate::rpc::{
     dispatch_rpc, ALL_RPC_BINDINGS, CUSTOM_CSS_BINDING, PASTE_BINDING, TELEMETRY_BINDING,
     TRANSCRIPT_BINDING,
 };
-use crate::sys::{register_shutdown_flag, trim_working_set};
+use crate::sys::{ensure_normal_priority, register_shutdown_flag, trim_working_set};
 use crate::ws::{WsClient, WsEvent};
 use crate::Result;
 use serde_json::{json, Map, Value};
@@ -37,8 +37,19 @@ const MAX_INFLIGHT_RPC: usize = 4;
 const MAX_RPC_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_QUOTA_SYNC_SECONDS: u64 = 60;
 const RETRY_QUOTA_SYNC_SECONDS: u64 = 10;
+const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(4000);
+const DISCOVERY_MISS_THRESHOLD: u8 = 3;
+const PAYLOAD_SEND_TIMEOUT: Duration = Duration::from_secs(15);
 const INSTALL_ENGINE: &str = "agySaveThemeConfig";
 const EXTRA_BINDINGS: [&str; 8] = ALL_RPC_BINDINGS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseMode {
+    /// Drop the CDP session without stripping injected styles (transient discovery loss).
+    Detach,
+    /// Run `REMOVE_THEME_EXPR` before closing (explicit shutdown or verified session switch).
+    RemoveTheme,
+}
 
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
@@ -52,10 +63,16 @@ struct Pending {
     reinject: bool,
     sync_channels: bool,
     sync_custom_css: bool,
-    close: bool,
+    close: Option<CloseMode>,
     patch: Map<String, Value>,
     quota: Option<Value>,
     rpc_responses: Vec<(String, Value)>,
+}
+
+fn request_close(pending: &mut Pending, mode: CloseMode) {
+    if pending.close != Some(CloseMode::RemoveTheme) {
+        pending.close = Some(mode);
+    }
 }
 
 type SessionMap = Arc<Mutex<HashMap<String, Arc<Mutex<Pending>>>>>;
@@ -286,6 +303,22 @@ fn call(
     )
 }
 
+fn send_with_timeout(
+    ws: &mut WsClient,
+    next: &mut u64,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<u64> {
+    let id = *next;
+    *next += 1;
+    ws.send_text_until(
+        &json!({ "id": id, "method": method, "params": params }).to_string(),
+        Instant::now() + timeout,
+    )?;
+    Ok(id)
+}
+
 fn compile_theme(
     ws: &mut WsClient,
     next: &mut u64,
@@ -296,7 +329,7 @@ fn compile_theme(
     let body = format!(
         "(async function(origin, value) {{ if(window !== window.top || location.origin !== origin) return false; if (document.readyState === 'loading') await new Promise(resolve => window.addEventListener('DOMContentLoaded', resolve, {{once: true}})); if (location.origin !== origin) return false; const agyInitialConfig = value; {payload}\n return Boolean(document.getElementById('antigravity-custom-theme-active')); }})"
     );
-    send(
+    send_with_timeout(
         ws,
         next,
         "Runtime.evaluate",
@@ -306,6 +339,7 @@ fn compile_theme(
             "returnByValue": false,
             "allowUnsafeEvalBlockedByCSP": false
         }),
+        PAYLOAD_SEND_TIMEOUT,
     )
 }
 
@@ -460,24 +494,31 @@ fn run_session_loop(
 
     loop {
         let changes = std::mem::take(&mut *pending.lock().unwrap());
-        if changes.close || SHUTDOWN.load(Ordering::Relaxed) {
-            if let Some(ctx) = context.as_ref() {
-                let cleanup = format!("return ({REMOVE_THEME_EXPR});");
-                let id = call(&mut ws, &mut next, ctx, &cleanup, Value::Null)?;
-                let deadline = Instant::now() + Duration::from_secs(1);
-                while Instant::now() < deadline {
-                    match ws.read_event_until(deadline)? {
-                        WsEvent::Text(text)
-                            if serde_json::from_str::<Value>(&text)
-                                .ok()
-                                .and_then(|message| message["id"].as_u64())
-                                == Some(id) =>
-                        {
-                            break
+        let close_mode = if SHUTDOWN.load(Ordering::Relaxed) {
+            Some(CloseMode::RemoveTheme)
+        } else {
+            changes.close
+        };
+        if let Some(mode) = close_mode {
+            if mode == CloseMode::RemoveTheme {
+                if let Some(ctx) = context.as_ref() {
+                    let cleanup = format!("return ({REMOVE_THEME_EXPR});");
+                    let id = call(&mut ws, &mut next, ctx, &cleanup, Value::Null)?;
+                    let deadline = Instant::now() + Duration::from_secs(1);
+                    while Instant::now() < deadline {
+                        match ws.read_event_until(deadline)? {
+                            WsEvent::Text(text)
+                                if serde_json::from_str::<Value>(&text)
+                                    .ok()
+                                    .and_then(|message| message["id"].as_u64())
+                                    == Some(id) =>
+                            {
+                                break
+                            }
+                            WsEvent::Ping(data) => ws.send_pong_until(&data, deadline)?,
+                            WsEvent::Close => return Ok(()),
+                            _ => {}
                         }
-                        WsEvent::Ping(data) => ws.send_pong_until(&data, deadline)?,
-                        WsEvent::Close => return Ok(()),
-                        _ => {}
                     }
                 }
             }
@@ -526,15 +567,19 @@ fn run_session_loop(
                 ready = false;
                 sync_channels = false;
                 sync_custom_css = false;
+                reinject = false;
                 match compile_theme(&mut ws, &mut next, context, paths) {
                     Ok(id) => compilation = Some(id),
-                    Err(_) => append_log(
-                        &paths.log_file,
-                        "Theme payload or configuration could not be applied",
-                        echo,
-                    ),
+                    Err(err) => {
+                        append_log(
+                            &paths.log_file,
+                            &format!("Theme payload or configuration could not be applied ({err})"),
+                            echo,
+                        );
+                        ws.close();
+                        return Err(err);
+                    }
                 }
-                reinject = false;
             }
             if ready && !config_patch.is_empty() {
                 call(
@@ -879,7 +924,7 @@ fn run_session_loop(
     }
 }
 
-fn close_all_sessions(sessions: &SessionMap) -> Vec<Arc<Mutex<Pending>>> {
+fn close_all_sessions(sessions: &SessionMap, mode: CloseMode) -> Vec<Arc<Mutex<Pending>>> {
     let queues: Vec<_> = sessions
         .lock()
         .unwrap()
@@ -887,14 +932,126 @@ fn close_all_sessions(sessions: &SessionMap) -> Vec<Arc<Mutex<Pending>>> {
         .map(|(_, queue)| queue)
         .collect();
     for queue in &queues {
-        queue.lock().unwrap().close = true;
+        request_close(&mut queue.lock().unwrap(), mode);
     }
     queues
+}
+
+fn wait_for_sessions_closed(closing: &[Arc<Mutex<Pending>>], timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while closing.iter().any(|queue| Arc::strong_count(queue) > 1) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    true
+}
+
+fn retain_discovered_sessions(
+    sessions: &SessionMap,
+    missing_scans: &mut HashMap<String, u8>,
+    discovered_ids: &HashSet<&str>,
+) {
+    let mut map = sessions.lock().unwrap();
+    map.retain(|id, queue| {
+        if discovered_ids.contains(id.as_str()) {
+            missing_scans.remove(id);
+            return true;
+        }
+        let count = missing_scans.entry(id.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+        if *count < DISCOVERY_MISS_THRESHOLD {
+            return true;
+        }
+        missing_scans.remove(id);
+        request_close(&mut queue.lock().unwrap(), CloseMode::Detach);
+        false
+    });
+    missing_scans.retain(|id, _| map.contains_key(id));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MissOutcome {
+    Idle,
+    ClearedIdleSession,
+    Retained,
+    Detached,
+}
+
+fn record_discovery_miss(
+    misses: &mut u8,
+    sessions: &SessionMap,
+    has_last_session: bool,
+    missing_scans: &mut HashMap<String, u8>,
+) -> MissOutcome {
+    let has_sessions = !sessions.lock().unwrap().is_empty();
+    if !has_sessions {
+        *misses = 0;
+        missing_scans.clear();
+        return if has_last_session {
+            MissOutcome::ClearedIdleSession
+        } else {
+            MissOutcome::Idle
+        };
+    }
+    *misses = misses.saturating_add(1);
+    if *misses < DISCOVERY_MISS_THRESHOLD {
+        return MissOutcome::Retained;
+    }
+    *misses = 0;
+    missing_scans.clear();
+    let _ = close_all_sessions(sessions, CloseMode::Detach);
+    MissOutcome::Detached
+}
+
+fn handle_discovery_miss(
+    misses: &mut u8,
+    sessions: &SessionMap,
+    last_session: &mut Option<Arc<VerifiedSession>>,
+    missing_scans: &mut HashMap<String, u8>,
+    last_quota_success_start: &mut Option<Instant>,
+    shared: &SessionShared,
+    reason: &str,
+) {
+    match record_discovery_miss(misses, sessions, last_session.is_some(), missing_scans) {
+        MissOutcome::Idle => {}
+        MissOutcome::ClearedIdleSession => {
+            *last_session = None;
+            *shared.latest_quota.lock().unwrap() = None;
+            *last_quota_success_start = None;
+            trim_working_set();
+        }
+        MissOutcome::Retained if *misses == 1 => {
+            append_log(
+                &shared.paths.log_file,
+                &format!(
+                    "CDP discovery missed ({reason}); keeping active session(s) pending retry."
+                ),
+                shared.echo,
+            );
+        }
+        MissOutcome::Retained => {}
+        MissOutcome::Detached => {
+            append_log(
+                &shared.paths.log_file,
+                &format!(
+                    "CDP discovery failed {DISCOVERY_MISS_THRESHOLD} consecutive times ({reason}); detaching active session(s)."
+                ),
+                shared.echo,
+            );
+            *last_session = None;
+            *shared.latest_quota.lock().unwrap() = None;
+            *last_quota_success_start = None;
+            trim_working_set();
+        }
+    }
 }
 
 pub fn run(opts: DaemonOptions) -> Result<()> {
     SHUTDOWN.store(false, Ordering::SeqCst);
     register_shutdown_flag(&SHUTDOWN);
+    ensure_normal_priority();
 
     let Some(daemon_lease) = DaemonLease::acquire(&opts.paths)? else {
         return Ok(());
@@ -963,6 +1120,8 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         .join("assets");
 
     let mut last_session = None;
+    let mut discovery_misses: u8 = 0;
+    let mut missing_scans: HashMap<String, u8> = HashMap::new();
     let mut last_payload_stamp = file_stamp(&paths.payload_js);
     let mut last_themes_stamp = file_stamp(&paths.themes_json);
     let mut last_engine_dir_stamp = dir_stamp(&engine_dir);
@@ -1166,18 +1325,30 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                 trim_working_set();
             }
             match read_verified_session(&paths) {
-                Ok(Some(info)) => {
-                    match discover_session_pages(&info, Duration::from_millis(2500)) {
-                        Ok(mut pages) => {
-                            {
-                                let active_id = active_quota_target.lock().unwrap().clone();
-                                pages.retain(|page| {
-                                    !is_quota_sync_target(page, active_id.as_deref())
-                                });
-                            }
+                Ok(Some(info)) => match discover_session_pages(&info, DISCOVERY_TIMEOUT) {
+                    Ok(mut pages) => {
+                        {
+                            let active_id = active_quota_target.lock().unwrap().clone();
+                            pages.retain(|page| !is_quota_sync_target(page, active_id.as_deref()));
+                        }
+                        if info.language_server().is_some() && info.origin().is_none() {
+                            handle_discovery_miss(
+                                &mut discovery_misses,
+                                &sessions,
+                                &mut last_session,
+                                &mut missing_scans,
+                                &mut last_quota_success_start,
+                                &shared,
+                                "managed UI origin probe returned no verified origin",
+                            );
+                        } else {
+                            discovery_misses = 0;
                             let session_changed = last_session.as_deref() != Some(&info);
                             if session_changed {
-                                drop(close_all_sessions(&sessions));
+                                missing_scans.clear();
+                                let closing = close_all_sessions(&sessions, CloseMode::RemoveTheme);
+                                let _ =
+                                    wait_for_sessions_closed(&closing, Duration::from_millis(500));
                                 *shared.latest_quota.lock().unwrap() = None;
                                 last_quota_success_start = None;
                             }
@@ -1185,13 +1356,7 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                             let info = Arc::new(info);
                             last_session = Some(Arc::clone(&info));
                             let ids: HashSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
-                            sessions.lock().unwrap().retain(|id, queue| {
-                                if ids.contains(id.as_str()) {
-                                    return true;
-                                }
-                                queue.lock().unwrap().close = true;
-                                false
-                            });
+                            retain_discovered_sessions(&sessions, &mut missing_scans, &ids);
                             for page in pages {
                                 spawn_session(page, Arc::clone(&info), Arc::clone(&shared));
                             }
@@ -1206,19 +1371,40 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
                                 );
                             }
                         }
-                        Err(_) => {
-                            last_session = None;
-                            *shared.latest_quota.lock().unwrap() = None;
-                            drop(close_all_sessions(&sessions));
-                        }
                     }
+                    Err(err) => {
+                        handle_discovery_miss(
+                            &mut discovery_misses,
+                            &sessions,
+                            &mut last_session,
+                            &mut missing_scans,
+                            &mut last_quota_success_start,
+                            &shared,
+                            &err.to_string(),
+                        );
+                    }
+                },
+                Ok(None) => {
+                    handle_discovery_miss(
+                        &mut discovery_misses,
+                        &sessions,
+                        &mut last_session,
+                        &mut missing_scans,
+                        &mut last_quota_success_start,
+                        &shared,
+                        "session or DevToolsActivePort unavailable",
+                    );
                 }
-                Ok(None) | Err(_) => {
-                    if last_session.take().is_some() {
-                        *shared.latest_quota.lock().unwrap() = None;
-                        drop(close_all_sessions(&sessions));
-                        trim_working_set();
-                    }
+                Err(err) => {
+                    handle_discovery_miss(
+                        &mut discovery_misses,
+                        &sessions,
+                        &mut last_session,
+                        &mut missing_scans,
+                        &mut last_quota_success_start,
+                        &shared,
+                        &format!("session verification failed: {err}"),
+                    );
                 }
             }
         }
@@ -1255,24 +1441,19 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         "Shutting down daemon cleanly.",
         opts.echo_stdout,
     );
-    let closing = close_all_sessions(&sessions);
+    let closing = close_all_sessions(&sessions, CloseMode::RemoveTheme);
     if let Some(srv) = shared.media_server.lock().unwrap().take() {
         srv.stop();
     }
     if let Some((_, worker)) = quota_sync {
         let _ = worker.join();
     }
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while closing.iter().any(|queue| Arc::strong_count(queue) > 1) {
-        if Instant::now() >= deadline {
-            append_log(
-                &paths.log_file,
-                "Timed out waiting for CDP sessions to close",
-                opts.echo_stdout,
-            );
-            break;
-        }
-        thread::sleep(Duration::from_millis(40));
+    if !wait_for_sessions_closed(&closing, Duration::from_secs(3)) {
+        append_log(
+            &paths.log_file,
+            "Timed out waiting for CDP sessions to close",
+            opts.echo_stdout,
+        );
     }
     Ok(())
 }
@@ -1477,5 +1658,99 @@ mod tests {
             reschedule_quota_on_session_attach(far_future, now, false, true, true),
             None
         );
+    }
+
+    #[test]
+    fn request_close_upgrades_detach_to_remove_theme_never_downgrades() {
+        let mut pending = Pending::default();
+        request_close(&mut pending, CloseMode::Detach);
+        assert_eq!(pending.close, Some(CloseMode::Detach));
+        request_close(&mut pending, CloseMode::RemoveTheme);
+        assert_eq!(pending.close, Some(CloseMode::RemoveTheme));
+        request_close(&mut pending, CloseMode::Detach);
+        assert_eq!(pending.close, Some(CloseMode::RemoveTheme));
+    }
+
+    #[test]
+    fn discovery_miss_hysteresis_retains_active_session_then_detaches_without_removing_theme() {
+        let queue = Arc::new(Mutex::new(Pending::default()));
+        let sessions: SessionMap = Arc::new(Mutex::new(HashMap::from([(
+            "page-1".into(),
+            Arc::clone(&queue),
+        )])));
+        let mut misses = 0;
+        let mut missing_scans = HashMap::from([("page-1".to_string(), 1u8)]);
+
+        for expected_miss in 1..DISCOVERY_MISS_THRESHOLD {
+            assert_eq!(
+                record_discovery_miss(&mut misses, &sessions, true, &mut missing_scans),
+                MissOutcome::Retained
+            );
+            assert_eq!(misses, expected_miss);
+            assert!(sessions.lock().unwrap().contains_key("page-1"));
+            assert_eq!(queue.lock().unwrap().close, None);
+        }
+
+        assert_eq!(
+            record_discovery_miss(&mut misses, &sessions, true, &mut missing_scans),
+            MissOutcome::Detached
+        );
+        assert_eq!(misses, 0);
+        assert!(sessions.lock().unwrap().is_empty());
+        assert!(missing_scans.is_empty());
+        assert_eq!(queue.lock().unwrap().close, Some(CloseMode::Detach));
+
+        // Idle miss clears stale last_session metadata immediately without erroring
+        assert_eq!(
+            record_discovery_miss(&mut misses, &sessions, true, &mut missing_scans),
+            MissOutcome::ClearedIdleSession
+        );
+        assert_eq!(
+            record_discovery_miss(&mut misses, &sessions, false, &mut missing_scans),
+            MissOutcome::Idle
+        );
+    }
+
+    #[test]
+    fn retain_discovered_sessions_tolerates_transient_omissions_and_resets_on_reappear() {
+        let queue = Arc::new(Mutex::new(Pending::default()));
+        let sessions: SessionMap = Arc::new(Mutex::new(HashMap::from([(
+            "page-1".into(),
+            Arc::clone(&queue),
+        )])));
+        let mut missing_scans = HashMap::new();
+        let empty: HashSet<&str> = HashSet::new();
+        let present: HashSet<&str> = HashSet::from(["page-1"]);
+
+        for _ in 0..(DISCOVERY_MISS_THRESHOLD - 1) {
+            retain_discovered_sessions(&sessions, &mut missing_scans, &empty);
+            assert!(sessions.lock().unwrap().contains_key("page-1"));
+            assert_eq!(queue.lock().unwrap().close, None);
+        }
+
+        // Reappearing resets the consecutive miss counter
+        retain_discovered_sessions(&sessions, &mut missing_scans, &present);
+        assert!(!missing_scans.contains_key("page-1"));
+
+        // Must miss DISCOVERY_MISS_THRESHOLD consecutive scans before detaching
+        for _ in 0..DISCOVERY_MISS_THRESHOLD {
+            retain_discovered_sessions(&sessions, &mut missing_scans, &empty);
+        }
+        assert!(sessions.lock().unwrap().is_empty());
+        assert!(missing_scans.is_empty());
+        assert_eq!(queue.lock().unwrap().close, Some(CloseMode::Detach));
+    }
+
+    #[test]
+    fn close_all_sessions_sets_requested_mode() {
+        let queue = Arc::new(Mutex::new(Pending::default()));
+        let sessions: SessionMap = Arc::new(Mutex::new(HashMap::from([(
+            "page-1".into(),
+            Arc::clone(&queue),
+        )])));
+        let closing = close_all_sessions(&sessions, CloseMode::RemoveTheme);
+        assert_eq!(closing.len(), 1);
+        assert!(sessions.lock().unwrap().is_empty());
+        assert_eq!(queue.lock().unwrap().close, Some(CloseMode::RemoveTheme));
     }
 }

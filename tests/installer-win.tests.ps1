@@ -28,7 +28,11 @@ function Export-ScheduledTask {
     ConvertTo-Json $script:nativeTask -Depth 4 -Compress
 }
 function New-ScheduledTaskTrigger { 'fixture-trigger' }
-function New-ScheduledTaskSettingsSet { 'fixture-settings' }
+function New-ScheduledTaskSettingsSet {
+    param([int]$Priority = 7)
+    $script:taskPriority = $Priority
+    [pscustomobject]@{ Priority = $Priority }
+}
 function Register-ScheduledTask {
     param($Xml, $Action, $Description)
     if ($Xml) {
@@ -81,6 +85,7 @@ function Reset-Fixture {
     $script:stopped = $false
     $script:removed = $false
     $script:fallback = $false
+    $script:taskPriority = $null
     foreach ($path in $env:AGY_INSTALL_MANIFEST, $script:link) {
         if ([IO.File]::Exists($path)) { Remove-Item -LiteralPath $path }
     }
@@ -101,8 +106,9 @@ try {
     $result = Invoke-Install
     $manifest = Read-FixtureManifest
     if ($result -ne 'TASK 34' -or $manifest.kind -ne 'task' -or $manifest.path -cne '\FakeThemeTask' -or
-        $manifest.arguments -cne $env:AGY_INSTALL_ARGS -or $manifest.xml -cne (Export-ScheduledTask)) {
-        throw 'Verified task should be recorded with exact contents and command'
+        $manifest.arguments -cne $env:AGY_INSTALL_ARGS -or $manifest.xml -cne (Export-ScheduledTask) -or
+        $script:taskPriority -ne 4) {
+        throw "Verified task should be recorded with exact contents, command, and normal priority (got $($script:taskPriority))"
     }
     $null = Invoke-Install
     Invoke-Uninstall

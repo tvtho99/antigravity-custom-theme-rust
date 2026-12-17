@@ -141,7 +141,7 @@ if ($schedulerAvailable) {
         }
         $action = New-ScheduledTaskAction -Execute $daemon -Argument $arguments -WorkingDirectory $root
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 4
         Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $action -Trigger $trigger -Settings $settings -Description $description -Force | Out-Null
         $registered = $true
         $newXml = Export-ScheduledTask -TaskName $name -TaskPath '\'

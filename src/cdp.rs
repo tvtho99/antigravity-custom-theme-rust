@@ -69,6 +69,7 @@ pub const REMOVE_THEME_EXPR: &str =
 
 const MAX_DISCOVERY_BYTES: usize = 1024 * 1024;
 const MAX_HTTP_FRAMING: usize = 32 * 1024;
+const MANAGED_ORIGIN_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// Fetches local CDP discovery with a size cap and an end-to-end deadline.
 pub fn fetch_targets(port: u16, timeout: Duration) -> Result<Vec<CdpTarget>> {
@@ -757,7 +758,7 @@ pub(crate) fn discover_session_pages(
             if !probed.insert(origin) {
                 continue;
             }
-            let timeout = time_remaining(deadline)?.min(Duration::from_millis(200));
+            let timeout = time_remaining(deadline)?.min(MANAGED_ORIGIN_PROBE_TIMEOUT);
             let address: SocketAddr = ([127, 0, 0, 1], port).into();
             let Ok(stream) = TcpStream::connect_timeout(&address, timeout) else {
                 continue;

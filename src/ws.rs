@@ -2,7 +2,7 @@
 //!
 //! Designed specifically for ultra-low RAM CDP connections (`ws://127.0.0.1:<port>/...`):
 //! - System-supplied randomness for handshake keys and frame masks.
-//! - Streaming masked chunked writes (only 8 KiB stack scratch buffer even for multi-MB payloads).
+//! - Streaming masked chunked writes (only 32 KiB stack scratch buffer even for multi-MB payloads).
 //! - Timeout-safe framing: `read_event()` only times out cleanly between frames; once a frame
 //!   starts, it reads to completion with a generous I/O timeout so the stream never desynchronizes.
 
@@ -345,7 +345,7 @@ impl WsClient {
 
         io.write_all(&header[..hdr_len])?;
 
-        let mut scratch = [0u8; 8192];
+        let mut scratch = [0u8; 32 * 1024];
         let mut offset = 0usize;
         while offset < len {
             let chunk_len = (len - offset).min(scratch.len());
