@@ -3888,3 +3888,121 @@ test('workbench syncs theme CSS vars to plugin://, https://127.0.0.1, and http:/
   assert.equal(frames[3].posted.length, 0, 'unrelated origin iframe must not receive theme vars');
   ctrl.dispose();
 });
+
+test('video_wallpaper mounts behind app shell content without hijacking first-of-type', async () => {
+  const vwpSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'channels', 'video_wallpaper.js'), 'utf8');
+  const coreSrc = fs.readFileSync(path.join(__dirname, '..', 'engine', 'core.js'), 'utf8');
+
+  assert.match(coreSrc, /\.agy-shell > div:first-of-type:not\(#agy-video-wp-layer\)/);
+  assert.match(coreSrc, /\.agy-shell > div:not\(:first-of-type\):not\(#agy-video-wp-layer\)/);
+
+  let factory = null;
+  const styles = new Map();
+  const makeEl = (tag, id = '') => ({
+    tagName: tag.toUpperCase(),
+    id,
+    attrs: {},
+    children: [],
+    parentNode: null,
+    style: {},
+    textContent: '',
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; },
+    appendChild(child) {
+      if (child.parentNode) {
+        child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    insertBefore(child, ref) {
+      if (child.parentNode) {
+        child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+      }
+      child.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, child);
+      else this.children.push(child);
+      return child;
+    },
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        this.parentNode = null;
+      }
+      if (this.id) styles.delete(this.id);
+    },
+    get firstChild() { return this.children[0] || null; },
+    pause() {},
+    play() { return Promise.resolve(); },
+    load() {},
+  });
+
+  const head = makeEl('head');
+  const origAppend = head.appendChild.bind(head);
+  head.appendChild = (el) => {
+    if (el.id) styles.set(el.id, el);
+    return origAppend(el);
+  };
+  const body = makeEl('body');
+  const shell = makeEl('div');
+  const titlebar = makeEl('div', 'titlebar');
+  shell.appendChild(titlebar);
+  let activeShell = null;
+
+  const doc = {
+    head,
+    body,
+    hidden: false,
+    documentElement: { style: { setProperty() {} } },
+    hasFocus: () => true,
+    getElementById: (id) => styles.get(id) || null,
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => (sel === '.agy-shell' ? activeShell : null),
+    addEventListener() {},
+  };
+
+  const win = {
+    __AGY_CHANNELS__: {
+      register(id, f) { if (id === 'videoWallpaper') factory = f; },
+      getContext: () => ({ videoWallpaper: true, videoWallpaperPath: 'C:\\videos\\bg.mp4', dimming: 74 }),
+    },
+    __AGY_RPC_CALL__: async (name, payload) => {
+      if (name === 'agyMediaCall' && payload.action === 'set') {
+        return { ok: true, url: 'http://127.0.0.1:12345/media/tok?v=1' };
+      }
+      return { ok: true };
+    },
+    addEventListener() {},
+  };
+
+  vm.runInNewContext(vwpSrc, { window: win, document: doc, AbortController });
+  const ctrl = factory();
+  await new Promise((r) => setImmediate(r));
+
+  // Initially fell back to body before .agy-shell existed
+  assert.equal(body.attrs['data-agy-video-wp'], '1');
+  assert.equal(body.children[0]?.id, 'agy-video-wp-layer');
+
+  const styleCss = styles.get('agy-video-wp-css')?.textContent || '';
+  assert.match(styleCss, /\[data-agy-video-wp="1"\]\{isolation:isolate;\}/);
+  assert.match(styleCss, /position:fixed!important/);
+  assert.match(styleCss, /z-index:-1!important/);
+  assert.match(styleCss, /pointer-events:none!important/);
+  assert.ok(!styleCss.includes(':has('));
+  assert.ok(!styleCss.includes('backdrop-filter'));
+
+  // Once .agy-shell appears, re-parent cleanly at the END so titlebar remains firstChild
+  activeShell = shell;
+  ctrl.applyConfig({ videoWallpaper: true, videoWallpaperPath: 'C:\\videos\\bg2.mp4', dimming: 60 });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(body.attrs['data-agy-video-wp'], undefined);
+  assert.equal(shell.attrs['data-agy-video-wp'], '1');
+  assert.equal(shell.children[0], titlebar, 'titlebar must remain first child of .agy-shell');
+  assert.equal(shell.children[shell.children.length - 1]?.id, 'agy-video-wp-layer');
+
+  ctrl.dispose();
+  assert.equal(shell.attrs['data-agy-video-wp'], undefined);
+  assert.equal(shell.children.length, 1);
+});
