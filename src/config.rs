@@ -35,6 +35,7 @@ fn is_boolean_field(key: &str) -> bool {
             | "effortSlider"
             | "effortMemory"
             | "videoWallpaper"
+            | "videoWallpaperHideStatic"
             | "contextVial"
             | "customCssEnabled"
             | "compactChat"
@@ -663,6 +664,17 @@ mod tests {
         // Reject non-video extension
         let bad_ext = json!({"videoWallpaperPath": r"C:\Users\me\secret.txt"}).to_string();
         assert!(parse_config_patch(&bad_ext).is_err());
+
+        // Validate videoWallpaperHideStatic boolean field
+        let hide_static_ok = json!({"videoWallpaperHideStatic": true}).to_string();
+        assert_eq!(
+            parse_config_patch(&hide_static_ok)
+                .unwrap()
+                .get("videoWallpaperHideStatic"),
+            Some(&json!(true))
+        );
+        let hide_static_bad = json!({"videoWallpaperHideStatic": "yes"}).to_string();
+        assert!(parse_config_patch(&hide_static_bad).is_err());
     }
 
     #[test]

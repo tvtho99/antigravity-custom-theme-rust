@@ -540,6 +540,14 @@
       keywords: 'apply video save activate wallpaper ap dung',
       isControl: true,
     },
+    'agy-vwp-hide-static': {
+      title: 'Hide Static Wallpaper',
+      titleVi: 'Tắt hình nền tĩnh',
+      badge: 'Wallpaper',
+      desc: 'Automatically hide the static preset/custom wallpaper and its pre-baked L-glass blur while live video wallpaper is active (on by default) to prevent ghosting behind the video. Turn off to blend both layers.',
+      descVi: 'Tự động tắt hình nền tĩnh (preset/custom) và lớp L-glass pre-baked khi live video wallpaper đang bật (mặc định bật) để không bị chồng bóng mờ sau video. Tắt nếu muốn trộn cả hai lớp.',
+      keywords: 'hide static wallpaper disable background live video ghosting tat hinh nen tinh',
+    },
 
     // Powertools Suite
     'agy-pt-open-search': {

@@ -58,6 +58,7 @@
   const STORAGE_STRICT_FOCUS = 'agy_strict_focus_v1';
   const STORAGE_VIDEO_WP = 'agy_video_wp_v1';
   const STORAGE_VIDEO_WP_PATH = 'agy_video_wp_path_v1';
+  const STORAGE_VIDEO_WP_HIDE_STATIC = 'agy_video_wp_hide_static_v1';
   const STORAGE_CONV_OVERLAY = 'agy_conv_overlay_v1';
   const STORAGE_CONV_WIDTH_ENABLED = 'agy_conv_width_enabled_v1';
   const STORAGE_CONV_WIDTH = 'agy_conv_width_v1';
@@ -255,6 +256,7 @@
     strictInputFocus: [STORAGE_STRICT_FOCUS, false],
     videoWallpaper: [STORAGE_VIDEO_WP, false],
     videoWallpaperPath: [STORAGE_VIDEO_WP_PATH, ''],
+    videoWallpaperHideStatic: [STORAGE_VIDEO_WP_HIDE_STATIC, true],
     convOverlay: [STORAGE_CONV_OVERLAY, 0, 0, 100],
     convWidthEnabled: [STORAGE_CONV_WIDTH_ENABLED, false],
     convWidth: [STORAGE_CONV_WIDTH, 75, 30, 100],
@@ -846,6 +848,13 @@
     const bubbleTheme = THEMES[st.bubbleName] || mainTheme;
     const rawWpUrl = st.customWp || mainTheme.wallpaper || '';
     const wpUrl = toShortBlobUrl(rawWpUrl);
+    const hideStaticWp = Boolean(
+      st.wpEnabled &&
+      st.videoWallpaper &&
+      String(st.videoWallpaperPath || '').trim() &&
+      st.videoWallpaperHideStatic
+    );
+    const effectiveWpUrl = hideStaticWp ? '' : wpUrl;
 
     const oldLegacy = document.getElementById('antigravity-ho-ly-chibi-theme');
     if (oldLegacy) oldLegacy.remove();
@@ -867,10 +876,13 @@
       : '';
 
     let bgLayers = '';
-    if (wpUrl) {
+    if (effectiveWpUrl) {
       bgLayers = mainTheme.clearBackdrop
-        ? `linear-gradient(180deg, rgba(${overlayRgb}, ${overlayAlpha}) 0%, rgba(${overlayRgb}, ${overlayAlpha}) 100%), url("${wpUrl}")`
-        : `radial-gradient(circle at 75% 40%, ${mainTheme.glow} 0%, transparent 65%)${secondaryGlowStop}, linear-gradient(180deg, rgba(${overlayRgb}, ${overlayAlpha * 0.85}) 0%, rgba(${overlayRgb}, ${overlayAlpha}) 100%), url("${wpUrl}")`;
+        ? `linear-gradient(180deg, rgba(${overlayRgb}, ${overlayAlpha}) 0%, rgba(${overlayRgb}, ${overlayAlpha}) 100%), url("${effectiveWpUrl}")`
+        : `radial-gradient(circle at 75% 40%, ${mainTheme.glow} 0%, transparent 65%)${secondaryGlowStop}, linear-gradient(180deg, rgba(${overlayRgb}, ${overlayAlpha * 0.85}) 0%, rgba(${overlayRgb}, ${overlayAlpha}) 100%), url("${effectiveWpUrl}")`;
+    } else if (hideStaticWp) {
+      // Solid theme-polarity base so the live video plays without static artwork ghosting.
+      bgLayers = `linear-gradient(180deg, rgb(${overlayRgb}) 0%, rgb(${overlayRgb}) 100%)`;
     } else {
       bgLayers = mainTheme.pureBg || `radial-gradient(circle at 75% 30%, ${mainTheme.glow} 0%, transparent 60%), linear-gradient(160deg, rgba(${overlayRgb}, 0.96) 0%, #070910 100%)`;
     }
@@ -1335,13 +1347,13 @@
       }
     `;
 
-    const useUnifiedGlass = Boolean(st.wpEnabled && wpUrl && mainTheme.unifiedGlass);
+    const useUnifiedGlass = Boolean(st.wpEnabled && effectiveWpUrl && mainTheme.unifiedGlass);
     if (useUnifiedGlass && typeof syncShellMetrics === 'function') {
       syncShellMetrics();
     }
     if (useUnifiedGlass) {
       const effectiveBlur = Number.isFinite(st.glassBlur) ? `${st.glassBlur}px` : (mainTheme.headerBlur || '3px');
-      syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, mainTheme.headerBg || '', effectiveBlur, opts.debounceSave ? 80 : 0);
+      syncPrebakedGlass(effectiveWpUrl, overlayRgb, overlayAlpha, mainTheme.headerBg || '', effectiveBlur, opts.debounceSave ? 80 : 0);
     } else {
       syncPrebakedGlass(null);
     }
@@ -3014,6 +3026,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <input id="agy-vwp-path" type="text" value="${escapeHtml(st.videoWallpaperPath || '')}" placeholder="${t('Local .mp4 / .webm path for Live Video Wallpaper...', 'Đường dẫn tệp .mp4 / .webm cục bộ cho Live Video Wallpaper...')}" style="flex: 1; min-width: 240px; background: rgba(0,0,0,0.35); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 7px; padding: 5px 9px; font-size: 12px;" />
             <button id="agy-vwp-apply" type="button" style="padding: 5px 10px; border-radius: 7px; background: rgba(255,255,255,0.09); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer;">${t('Apply Video', 'Áp dụng Video')}</button>
+            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer; white-space: nowrap;"><input id="agy-vwp-hide-static" type="checkbox" ${st.videoWallpaperHideStatic ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>${t('Hide Static Wallpaper', 'Tắt hình nền tĩnh')}</label>
           </div>
         </div>
 
@@ -3402,6 +3415,7 @@
     bindCheck('#agy-ch-part', 'projectPartitions');
     bindCheck('#agy-ch-vial', 'contextVial');
     bindCheck('#agy-ch-vwp', 'videoWallpaper');
+    bindCheck('#agy-vwp-hide-static', 'videoWallpaperHideStatic');
     bindSelect('#agy-perf-mode', 'performanceMode');
     bindSelect('#agy-tel-qmode', 'telemetryQuotaMode');
     bindCheck('#agy-tel-ttft', 'telemetryShowTtft');
@@ -3853,6 +3867,7 @@
       setChk('#agy-ch-part', defaults.projectPartitions);
       setChk('#agy-ch-vial', defaults.contextVial);
       setChk('#agy-ch-vwp', defaults.videoWallpaper);
+      setChk('#agy-vwp-hide-static', defaults.videoWallpaperHideStatic);
       setVal('#agy-chat-font', defaults.chatFont);
       setVal('#agy-code-font', defaults.codeFont);
       setChk('#agy-code-lig', defaults.codeLigatures);

@@ -4006,3 +4006,74 @@ test('video_wallpaper mounts behind app shell content without hijacking first-of
   assert.equal(shell.attrs['data-agy-video-wp'], undefined);
   assert.equal(shell.children.length, 1);
 });
+
+test('videoWallpaperHideStatic defaults on and suppresses static wallpaper and pre-baked L-glass while video is active', () => {
+  const ui = renderer({}, {}, {
+    'Test Theme': {
+      primary: '#38bdf8',
+      secondary: '#e879f9',
+      glow: 'rgba(56, 189, 248, 0.3)',
+      bg: 'rgba(11, 12, 32, 0.9)',
+      frameBg: '#38bdf8',
+      borderColor: 'rgba(56, 189, 248, 0.4)',
+      headerBg: 'rgba(11, 13, 34, 0.24)',
+      overlayRgb: '11, 12, 32',
+      unifiedGlass: true,
+      wallpaper: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    },
+  });
+  let activeCss = '';
+  const origAppend = ui.document.head.appendChild.bind(ui.document.head);
+  ui.document.head.appendChild = (el) => {
+    const res = origAppend(el);
+    if (el.id === 'antigravity-custom-theme-active') {
+      Object.defineProperty(el, 'textContent', {
+        get: () => activeCss,
+        set: (v) => { activeCss = String(v); },
+        configurable: true,
+      });
+    }
+    return res;
+  };
+  const trackedStyles = new Map();
+  const prevCreate = ui.document.createElement.bind(ui.document);
+  ui.document.createElement = (tag) => {
+    const el = prevCreate(tag);
+    let text = '';
+    Object.defineProperty(el, 'textContent', {
+      get: () => text,
+      set: (v) => {
+        text = String(v);
+        if (el.id) trackedStyles.set(el.id, el);
+        if (el.id === 'antigravity-custom-theme-active') activeCss = text;
+      },
+      configurable: true,
+    });
+    return el;
+  };
+  ui.document.getElementById = (id) => trackedStyles.get(id) || null;
+
+  assert.equal(ui.getState().videoWallpaperHideStatic, true);
+
+  ui.applyTheme({
+    wpEnabled: true,
+    themeName: 'Test Theme',
+    videoWallpaper: true,
+    videoWallpaperPath: 'C:\\videos\\bg.mp4',
+  }, { skipSave: true });
+  assert.doesNotMatch(activeCss, /\.agy-shell\s*\{[^}]*url\(/, 'static wallpaper url must be suppressed when hideStatic is on');
+  assert.match(activeCss, /rgb\(11, 12, 32\)/);
+  assert.doesNotMatch(activeCss, /\.agy-shell::before\s*\{/, 'pre-baked static L-glass must be omitted when hideStatic is on');
+  assert.match(activeCss, /\.agy-sheet,[\s\S]*background:\s*transparent\s*!important/);
+
+  ui.applyTheme({ videoWallpaperHideStatic: false }, { skipSave: true });
+  assert.match(activeCss, /\.agy-shell\s*\{[^}]*url\(/, 'static wallpaper url must return when hideStatic is turned off');
+  assert.match(activeCss, /\.agy-shell::before\s*\{/);
+
+  ui.applyTheme({ videoWallpaperHideStatic: true, videoWallpaper: false }, { skipSave: true });
+  assert.match(activeCss, /\.agy-shell\s*\{[^}]*url\(/, 'static wallpaper must return when videoWallpaper is disabled');
+
+  ui.applyTheme({ videoWallpaper: true, videoWallpaperPath: '' }, { skipSave: true });
+  assert.match(activeCss, /\.agy-shell\s*\{[^}]*url\(/, 'static wallpaper must return when videoWallpaperPath is empty');
+  assert.equal(ui.getState().videoWallpaperHideStatic, true);
+});
