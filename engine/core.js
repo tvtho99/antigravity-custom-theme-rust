@@ -1410,11 +1410,11 @@
       .agy-shell {
         position: relative !important;
       }
-      .agy-shell > div:first-of-type {
+      .agy-shell > div:first-of-type:not(#agy-video-wp-layer) {
         position: relative !important;
         z-index: 3 !important;
       }
-      .agy-shell > div:not(:first-of-type) {
+      .agy-shell > div:not(:first-of-type):not(#agy-video-wp-layer) {
         position: relative !important;
         z-index: 2 !important;
       }

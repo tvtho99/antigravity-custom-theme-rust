@@ -7,7 +7,8 @@
   const LAYER_ID = 'agy-video-wp-layer';
 
   const CSS = [
-    '#agy-video-wp-layer{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;}',
+    '[data-agy-video-wp="1"]{isolation:isolate;}',
+    '#agy-video-wp-layer{position:fixed!important;inset:0!important;z-index:-1!important;pointer-events:none!important;overflow:hidden!important;}',
     '#agy-video-wp-layer video{width:100%;height:100%;object-fit:cover;opacity:var(--agy-vwp-op,0.38);transition:opacity 180ms ease;}',
     'body[data-has-browser-hole="true"] #agy-video-wp-layer{clip-path:var(--agy-hole-clip,none);}'
   ].join('');
@@ -16,6 +17,7 @@
     let disposed = false;
     let layerEl = null;
     let videoEl = null;
+    let hostEl = null;
     let lastPath = '';
     let activeUrl = '';
     const ac = new AbortController();
@@ -43,10 +45,12 @@
       if (disposed) return;
       if (!url) {
         if (layerEl) { layerEl.remove(); layerEl = null; videoEl = null; }
+        if (hostEl) { hostEl.removeAttribute('data-agy-video-wp'); hostEl = null; }
         activeUrl = '';
         return;
       }
       ensureStyle();
+      const shell = document.querySelector('.agy-shell') || document.body;
       if (!layerEl) {
         layerEl = document.createElement('div');
         layerEl.id = LAYER_ID;
@@ -57,8 +61,13 @@
         videoEl.playsInline = true;
         videoEl.preload = 'metadata';
         layerEl.appendChild(videoEl);
-        const shell = document.querySelector('.agy-shell') || document.body;
-        shell.insertBefore(layerEl, shell.firstChild);
+      }
+      if (hostEl !== shell || layerEl.parentNode !== shell) {
+        if (hostEl && hostEl !== shell) hostEl.removeAttribute('data-agy-video-wp');
+        hostEl = shell;
+        hostEl.setAttribute('data-agy-video-wp', '1');
+        // Append after app containers so titlebar keeps :first-of-type stacking priority.
+        shell.appendChild(layerEl);
       }
       if (activeUrl !== url) {
         activeUrl = url;
@@ -112,6 +121,7 @@
         videoEl = null;
       }
       if (layerEl) { layerEl.remove(); layerEl = null; }
+      if (hostEl) { hostEl.removeAttribute('data-agy-video-wp'); hostEl = null; }
       const st = document.getElementById(STYLE_ID);
       if (st) st.remove();
       const rpc = root.__AGY_RPC_CALL__;
