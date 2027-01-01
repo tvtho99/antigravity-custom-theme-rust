@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MAX_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_REQ_HEADER_BYTES: usize = 8192;
 const MAX_REQ_LINE_BYTES: usize = 2048;
@@ -213,7 +213,7 @@ fn classify_media_file(path: &Path) -> Result<(&'static str, u64)> {
     }
 }
 
-fn verify_magic_bytes(path: &Path, mime: &str) -> Result<()> {
+pub(crate) fn verify_magic_bytes(path: &Path, mime: &str) -> Result<()> {
     let mut buf = [0u8; 16];
     let mut f = File::open(path)?;
     let n = f.read(&mut buf)?;

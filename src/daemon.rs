@@ -9,6 +9,7 @@ use crate::cdp::{
 use crate::channels::{dir_stamp, read_compiled_channel, ChannelId};
 use crate::config::{append_log, load_config, parse_config_patch, save_config_merge};
 use crate::daemon_control::DaemonLease;
+use crate::file_picker::pick_video_response;
 use crate::media_server::MediaServer;
 use crate::paths::{read_verified_session, AppPaths, VerifiedSession};
 use crate::rpc::custom_css::{custom_css_path, load_custom_css};
@@ -16,8 +17,8 @@ use crate::rpc::telemetry::{
     handle_request as handle_telemetry_rpc, has_fresh_ls_quota, maybe_reclaim_idle_cache,
 };
 use crate::rpc::{
-    dispatch_rpc, ALL_RPC_BINDINGS, CUSTOM_CSS_BINDING, PASTE_BINDING, TELEMETRY_BINDING,
-    TRANSCRIPT_BINDING,
+    dispatch_rpc, ALL_RPC_BINDINGS, CUSTOM_CSS_BINDING, MEDIA_BINDING, PASTE_BINDING,
+    TELEMETRY_BINDING, TRANSCRIPT_BINDING,
 };
 use crate::sys::{ensure_normal_priority, register_shutdown_flag, trim_working_set};
 use crate::ws::{WsClient, WsEvent};
@@ -84,6 +85,7 @@ struct SessionShared {
     config_dirty: AtomicBool,
     latest_quota: Mutex<Option<Value>>,
     media_server: Mutex<Option<MediaServer>>,
+    video_picker_open: Arc<AtomicBool>,
     echo: bool,
 }
 
@@ -857,6 +859,96 @@ fn run_session_loop(
                             }
                             continue;
                         }
+                        if bname == MEDIA_BINDING {
+                            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                                if parsed.get("action").and_then(Value::as_str) == Some("pick") {
+                                    let Some(req_id) = parsed
+                                        .get("reqId")
+                                        .and_then(Value::as_str)
+                                        .filter(|id| !id.is_empty() && id.len() <= 64)
+                                        .map(str::to_owned)
+                                    else {
+                                        continue;
+                                    };
+                                    if shared
+                                        .video_picker_open
+                                        .compare_exchange(
+                                            false,
+                                            true,
+                                            Ordering::AcqRel,
+                                            Ordering::Acquire,
+                                        )
+                                        .is_err()
+                                    {
+                                        let _ = call(
+                                            &mut ws,
+                                            &mut next,
+                                            ctx,
+                                            "return window.__AGY_RPC_RESOLVE__?.(value.reqId, value.response) ?? false;",
+                                            json!({ "reqId": req_id, "response": { "ok": false, "error": "dialog_already_open" } }),
+                                        );
+                                        continue;
+                                    }
+                                    let prev = rpc_in_flight.fetch_add(1, Ordering::AcqRel);
+                                    if prev >= MAX_INFLIGHT_RPC {
+                                        rpc_in_flight.fetch_sub(1, Ordering::AcqRel);
+                                        shared.video_picker_open.store(false, Ordering::Release);
+                                        let _ = call(
+                                            &mut ws,
+                                            &mut next,
+                                            ctx,
+                                            "return window.__AGY_RPC_RESOLVE__?.(value.reqId, value.response) ?? false;",
+                                            json!({ "reqId": req_id, "response": { "ok": false, "error": "rpc_busy" } }),
+                                        );
+                                        continue;
+                                    }
+                                    let current_path = parsed
+                                        .get("currentPath")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned);
+                                    let req_id_thread = req_id.clone();
+                                    let pending_owned = Arc::clone(pending);
+                                    let inflight_owned = Arc::clone(&rpc_in_flight);
+                                    let picker_flag = Arc::clone(&shared.video_picker_open);
+                                    let spawned = thread::Builder::new()
+                                        .name("agy-file-picker".into())
+                                        .spawn(move || {
+                                            struct PickerGuard {
+                                                flag: Arc<AtomicBool>,
+                                                inflight: Arc<AtomicUsize>,
+                                            }
+                                            impl Drop for PickerGuard {
+                                                fn drop(&mut self) {
+                                                    self.flag.store(false, Ordering::Release);
+                                                    self.inflight.fetch_sub(1, Ordering::AcqRel);
+                                                }
+                                            }
+                                            let _guard = PickerGuard {
+                                                flag: picker_flag,
+                                                inflight: inflight_owned,
+                                            };
+                                            let resp = pick_video_response(current_path.as_deref());
+                                            pending_owned
+                                                .lock()
+                                                .unwrap()
+                                                .rpc_responses
+                                                .push((req_id_thread, resp));
+                                        });
+                                    if spawned.is_err() {
+                                        shared.video_picker_open.store(false, Ordering::Release);
+                                        rpc_in_flight.fetch_sub(1, Ordering::AcqRel);
+                                        let _ = call(
+                                            &mut ws,
+                                            &mut next,
+                                            ctx,
+                                            "return window.__AGY_RPC_RESOLVE__?.(value.reqId, value.response) ?? false;",
+                                            json!({ "reqId": req_id, "response": { "ok": false, "error": "rpc_spawn_failed" } }),
+                                        );
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
                         if bname == TELEMETRY_BINDING {
                             if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
                                 if let Some(req_id) = parsed
@@ -1066,6 +1158,7 @@ pub fn run(opts: DaemonOptions) -> Result<()> {
         config_dirty: AtomicBool::new(false),
         latest_quota: Mutex::new(None),
         media_server: Mutex::new(None),
+        video_picker_open: Arc::new(AtomicBool::new(false)),
         echo: opts.echo_stdout,
     });
 

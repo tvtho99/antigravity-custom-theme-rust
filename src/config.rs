@@ -197,7 +197,7 @@ pub fn is_safe_font_custom(raw: &str) -> bool {
     true
 }
 
-fn is_safe_local_video_path(raw: &str) -> bool {
+pub(crate) fn is_safe_local_video_path(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return true;
