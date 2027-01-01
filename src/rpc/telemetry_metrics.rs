@@ -511,12 +511,12 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
     let (win_tok, win_dur) = chosen_win.iter().fold((0u64, 0.0f64), |(t, d), &(st, sd)| {
         (t.saturating_add(st), d + sd)
     });
-    let window_tps = (win_dur > 0.0).then(|| (win_tok as f64) / win_dur);
+    let window_tps = (win_dur > 0.0).then_some((win_tok as f64) / win_dur);
     let session_tps =
-        (streaming_seconds > 0.0).then(|| (sampled_tokens as f64) / streaming_seconds);
+        (streaming_seconds > 0.0).then_some((sampled_tokens as f64) / streaming_seconds);
     let headline_tps = window_tps.or(session_tps);
 
-    let session_ttft = (ttft_count > 0).then(|| ttft_sum / (ttft_count as f64));
+    let session_ttft = (ttft_count > 0).then_some(ttft_sum / (ttft_count as f64));
     let headline_ttft = latest_ttft.or(session_ttft);
 
     // Prefer live AgentState.contextWindowUsage if present
@@ -565,7 +565,7 @@ pub fn compute_trajectory_metrics(response: &Value) -> Value {
     let rounds = steps.iter().filter(|s| is_user_input_step(s)).count() as u64;
 
     let session_cache_hit =
-        (total_input > 0).then(|| (total_cache_read as f64) / (total_input as f64));
+        (total_input > 0).then_some((total_cache_read as f64) / (total_input as f64));
     let total_tokens = total_input.saturating_add(total_output);
     let turn_tokens = turn_input.saturating_add(turn_output);
 

@@ -3024,10 +3024,15 @@
             </label>
           </div>
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <input id="agy-vwp-path" type="text" value="${escapeHtml(st.videoWallpaperPath || '')}" placeholder="${t('Local .mp4 / .webm path for Live Video Wallpaper...', 'Đường dẫn tệp .mp4 / .webm cục bộ cho Live Video Wallpaper...')}" style="flex: 1; min-width: 240px; background: rgba(0,0,0,0.35); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 7px; padding: 5px 9px; font-size: 12px;" />
-            <button id="agy-vwp-apply" type="button" style="padding: 5px 10px; border-radius: 7px; background: rgba(255,255,255,0.09); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer;">${t('Apply Video', 'Áp dụng Video')}</button>
+            <input id="agy-vwp-path" type="text" value="${escapeHtml(st.videoWallpaperPath || '')}" placeholder="${t('Local .mp4 / .webm path for Live Video Wallpaper...', 'Đường dẫn tệp .mp4 / .webm cục bộ cho Live Video Wallpaper...')}" style="flex: 1; min-width: 180px; background: rgba(0,0,0,0.35); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 7px; padding: 5px 9px; font-size: 12px;" />
+            <button id="agy-vwp-browse" type="button" style="display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 7px; background: rgba(255,255,255,0.09); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>${t('Browse…', 'Chọn video…')}</span>
+            </button>
+            <button id="agy-vwp-apply" type="button" style="padding: 5px 10px; border-radius: 7px; background: rgba(255,255,255,0.09); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">${t('Apply Video', 'Áp dụng Video')}</button>
             <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer; white-space: nowrap;"><input id="agy-vwp-hide-static" type="checkbox" ${st.videoWallpaperHideStatic ? 'checked' : ''} style="accent-color:${mainTheme.primary};"/>${t('Hide Static Wallpaper', 'Tắt hình nền tĩnh')}</label>
           </div>
+          <div id="agy-vwp-status" role="status" aria-live="polite" style="font-size: 11.5px; color: #fca5a5; display: none;"></div>
         </div>
 
         <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.72)'}; border-radius: 12px; padding: 14px 20px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px;">
@@ -3448,16 +3453,109 @@
         applyTheme({ convWidthEnabled: true, convWidth: v }, { debounceSave: true });
       });
     }
+    const vwpBrowseBtn = container.querySelector('#agy-vwp-browse');
     const vwpApplyBtn = container.querySelector('#agy-vwp-apply');
     const vwpPathInput = container.querySelector('#agy-vwp-path');
+    const vwpToggleChk = container.querySelector('#agy-ch-vwp');
+    const vwpStatus = container.querySelector('#agy-vwp-status');
+    const setVwpStatus = (msg, tone = 'error') => {
+      if (!vwpStatus) {
+        if (msg) {
+          const stBox = container.querySelector('#agy-image-status');
+          if (stBox) stBox.textContent = msg;
+        }
+        return;
+      }
+      if (!msg) {
+        vwpStatus.textContent = '';
+        vwpStatus.style.display = 'none';
+        return;
+      }
+      vwpStatus.textContent = msg;
+      vwpStatus.style.color = tone === 'ok' ? '#86efac' : tone === 'muted' ? '#a1a1aa' : '#fca5a5';
+      vwpStatus.style.display = 'block';
+    };
+    const vwpErrorMessage = (code) => {
+      switch (code) {
+        case 'dialog_already_open':
+          return tr('File picker is already open.', 'Hộp thoại chọn tệp đang mở.');
+        case 'file_dialog_unavailable':
+          return tr('No system file dialog available (install zenity or kdialog).', 'Không tìm thấy hộp thoại tệp hệ thống (hãy cài zenity hoặc kdialog).');
+        case 'media_too_large':
+          return tr('Video file exceeds the 512 MB limit.', 'Tệp video vượt quá giới hạn 512 MB.');
+        case 'invalid_video_header':
+          return tr('Selected file is not a valid MP4 or WebM video.', 'Tệp đã chọn không phải video MP4 hoặc WebM hợp lệ.');
+        case 'unsupported_extension':
+        case 'invalid_video_path':
+        case 'unc_path':
+        case 'blocked_path':
+        case 'invalid_media_file':
+        case 'file_not_found':
+          return tr('Please select a valid local .mp4 or .webm file.', 'Vui lòng chọn tệp .mp4 hoặc .webm cục bộ hợp lệ.');
+        default:
+          return tr('Could not open file picker.', 'Không thể mở hộp thoại chọn tệp.');
+      }
+    };
+    if (vwpBrowseBtn && vwpPathInput) {
+      const browseLabel = (typeof vwpBrowseBtn.querySelector === 'function' && vwpBrowseBtn.querySelector('span')) || vwpBrowseBtn;
+      const idleLabel = browseLabel.textContent;
+      vwpBrowseBtn.addEventListener('click', async () => {
+        if (vwpBrowseBtn.disabled) return;
+        if (typeof window.__AGY_RPC_CALL__ !== 'function') {
+          setVwpStatus(tr('Native file picker requires the Rust daemon to be running.', 'Cần chạy Rust daemon để mở hộp thoại chọn tệp.'));
+          return;
+        }
+        vwpBrowseBtn.disabled = true;
+        vwpBrowseBtn.setAttribute('aria-busy', 'true');
+        vwpBrowseBtn.style.opacity = '0.65';
+        vwpBrowseBtn.style.cursor = 'wait';
+        browseLabel.textContent = tr('Choosing…', 'Đang chọn…');
+        setVwpStatus('');
+        let res;
+        try {
+          res = await window.__AGY_RPC_CALL__('agyMediaCall', {
+            action: 'pick',
+            currentPath: vwpPathInput.value.trim(),
+          }, 300000);
+        } catch (err) {
+          if (removed || !vwpBrowseBtn.isConnected) return;
+          setVwpStatus(vwpErrorMessage(err?.message));
+          return;
+        } finally {
+          if (vwpBrowseBtn.isConnected) {
+            vwpBrowseBtn.disabled = false;
+            vwpBrowseBtn.removeAttribute('aria-busy');
+            vwpBrowseBtn.style.opacity = '1';
+            vwpBrowseBtn.style.cursor = 'pointer';
+            browseLabel.textContent = idleLabel;
+          }
+        }
+        if (removed || !vwpBrowseBtn.isConnected) return;
+        if (!res || !res.ok) {
+          setVwpStatus(vwpErrorMessage(res?.error));
+          return;
+        }
+        if (res.canceled || !res.path) return;
+        const p = String(res.path).trim();
+        try {
+          applyTheme({ videoWallpaperPath: p, videoWallpaper: true });
+          vwpPathInput.value = p;
+          if (vwpToggleChk) vwpToggleChk.checked = true;
+          setVwpStatus(tr('Video wallpaper applied.', 'Đã áp dụng video nền.'), 'ok');
+        } catch (err) {
+          setVwpStatus(tr('Invalid local .mp4 / .webm path.', 'Đường dẫn tệp .mp4 / .webm cục bộ không hợp lệ.'));
+        }
+      });
+    }
     if (vwpApplyBtn && vwpPathInput) {
       vwpApplyBtn.addEventListener('click', () => {
         const p = vwpPathInput.value.trim();
         try {
           applyTheme({ videoWallpaperPath: p, videoWallpaper: Boolean(p) });
+          if (vwpToggleChk) vwpToggleChk.checked = Boolean(p);
+          setVwpStatus(p ? tr('Video wallpaper applied.', 'Đã áp dụng video nền.') : '', p ? 'ok' : 'muted');
         } catch (err) {
-          const stBox = container.querySelector('#agy-image-status');
-          if (stBox) stBox.textContent = tr('Invalid local .mp4 / .webm path.', 'Đường dẫn tệp .mp4 / .webm cục bộ không hợp lệ.');
+          setVwpStatus(tr('Invalid local .mp4 / .webm path.', 'Đường dẫn tệp .mp4 / .webm cục bộ không hợp lệ.'));
         }
       });
     }
@@ -3882,6 +3980,7 @@
       }
       if (convWidthSlider) convWidthSlider.style.opacity = '0.5';
       setVal('#agy-vwp-path', defaults.videoWallpaperPath);
+      setVwpStatus('');
       setChk('#agy-pt-beam', defaults.composerWorkingBeam);
       setVal('#agy-pt-beam-pal', defaults.composerWorkingBeamPalette);
       setVal('#agy-pt-beam-speed', defaults.composerWorkingBeamSpeed);

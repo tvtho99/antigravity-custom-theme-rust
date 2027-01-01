@@ -5,6 +5,7 @@ pub mod channels;
 pub mod config;
 pub mod daemon;
 mod daemon_control;
+pub mod file_picker;
 pub mod installer;
 #[cfg(windows)]
 pub mod launcher;

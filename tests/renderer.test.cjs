@@ -4077,3 +4077,126 @@ test('videoWallpaperHideStatic defaults on and suppresses static wallpaper and p
   assert.match(activeCss, /\.agy-shell\s*\{[^}]*url\(/, 'static wallpaper must return when videoWallpaperPath is empty');
   assert.equal(ui.getState().videoWallpaperHideStatic, true);
 });
+
+test('video wallpaper browse button invokes native pick RPC, syncs state, and handles cancel/errors', async () => {
+  const ui = renderer({
+    videoWallpaper: false,
+    videoWallpaperPath: 'D:\\Wallpaper\\old.mp4',
+  });
+  let rpcCalls = [];
+  let rpcImpl = async () => ({ ok: true, canceled: true, path: '' });
+  ui.window.__AGY_RPC_CALL__ = (binding, payload, timeoutMs) => {
+    rpcCalls.push({ binding, payload, timeoutMs });
+    return rpcImpl(binding, payload, timeoutMs);
+  };
+
+  let markup = '';
+  const els = new Map();
+  const makeCtrl = (id, opts = {}) => {
+    const handlers = new Map();
+    const attrs = new Map();
+    const ctrl = {
+      id,
+      isConnected: true,
+      disabled: false,
+      style: {},
+      checked: Boolean(opts.checked),
+      hidden: false,
+      value: opts.value ?? '',
+      textContent: opts.textContent ?? '',
+      options: [],
+      focus() {},
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      querySelector: (sel) => (sel === 'span' ? ctrl._span ?? null : null),
+      addEventListener(ev, fn) { handlers.set(ev, fn); },
+      fire(ev) { return handlers.get(ev)?.({ target: ctrl }); },
+    };
+    return ctrl;
+  };
+  const browseSpan = { textContent: 'Browse…' };
+  const panel = {
+    set innerHTML(html) {
+      markup = html;
+      els.clear();
+      for (const [, id, attrs] of html.matchAll(/id="([^"]+)"([^>]*)/g)) {
+        const valMatch = attrs.match(/value="([^"]*)"/);
+        const ctrl = makeCtrl(id, {
+          checked: /\bchecked\b/.test(attrs),
+          value: valMatch ? valMatch[1] : '',
+        });
+        if (id === 'agy-vwp-browse') {
+          browseSpan.textContent = /Chọn video…/.test(html) ? 'Chọn video…' : 'Browse…';
+          ctrl._span = browseSpan;
+        }
+        els.set(id, ctrl);
+      }
+    },
+    querySelector: (sel) => els.get(sel.slice(1)) || null,
+    querySelectorAll: () => [],
+  };
+
+  ui.renderThemePanels(panel);
+  assert.match(markup, /id="agy-vwp-browse"/);
+  assert.match(markup, /id="agy-vwp-status"/);
+  assert.match(studioMetaSource, /'agy-vwp-browse'/);
+
+  const browseBtn = els.get('agy-vwp-browse');
+  const pathInput = els.get('agy-vwp-path');
+  const toggleChk = els.get('agy-ch-vwp');
+  const statusEl = els.get('agy-vwp-status');
+
+  // 1) Cancel preserves existing path and emits no error
+  await browseBtn.fire('click');
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].binding, 'agyMediaCall');
+  assert.equal(rpcCalls[0].payload.action, 'pick');
+  assert.equal(rpcCalls[0].payload.currentPath, 'D:\\Wallpaper\\old.mp4');
+  assert.equal(rpcCalls[0].timeoutMs, 300000);
+  assert.equal(pathInput.value, 'D:\\Wallpaper\\old.mp4');
+  assert.equal(ui.getState().videoWallpaper, false);
+  assert.equal(browseBtn.disabled, false);
+  assert.equal(browseBtn.getAttribute('aria-busy'), null);
+  assert.equal(browseSpan.textContent, 'Browse…');
+  assert.equal(statusEl.style.display, 'none');
+
+  // 2) While pending, button is busy/disabled and blocks re-entrant clicks
+  let resolvePick;
+  rpcImpl = () => new Promise((resolve) => { resolvePick = resolve; });
+  const pendingClick = browseBtn.fire('click');
+  assert.equal(browseBtn.disabled, true);
+  assert.equal(browseBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(browseSpan.textContent, 'Choosing…');
+  await browseBtn.fire('click');
+  assert.equal(rpcCalls.length, 2, 'second click while busy must be ignored');
+  resolvePick({ ok: true, canceled: false, path: 'D:\\Wallpaper\\Nikke\\new.webm' });
+  await pendingClick;
+  assert.equal(pathInput.value, 'D:\\Wallpaper\\Nikke\\new.webm');
+  assert.equal(ui.getState().videoWallpaperPath, 'D:\\Wallpaper\\Nikke\\new.webm');
+  assert.equal(ui.getState().videoWallpaper, true);
+  assert.equal(toggleChk.checked, true);
+  assert.equal(browseBtn.disabled, false);
+  assert.equal(browseBtn.getAttribute('aria-busy'), null);
+  assert.equal(browseSpan.textContent, 'Browse…');
+  assert.equal(statusEl.style.display, 'block');
+  assert.equal(statusEl.style.color, '#86efac');
+
+  // 3) Daemon error shows localized inline message without mutating path
+  rpcImpl = async () => ({ ok: false, error: 'invalid_video_header' });
+  await browseBtn.fire('click');
+  assert.equal(pathInput.value, 'D:\\Wallpaper\\Nikke\\new.webm');
+  assert.match(statusEl.textContent, /valid MP4 or WebM/);
+  assert.equal(statusEl.style.color, '#fca5a5');
+
+  // 4) Missing RPC binding fails gracefully
+  delete ui.window.__AGY_RPC_CALL__;
+  await browseBtn.fire('click');
+  assert.match(statusEl.textContent, /Rust daemon/);
+  assert.equal(browseBtn.disabled, false);
+
+  // 5) Reset clears inline video status
+  els.get('agy-reset-btn').fire('click');
+  assert.equal(statusEl.style.display, 'none');
+  assert.equal(statusEl.textContent, '');
+});
